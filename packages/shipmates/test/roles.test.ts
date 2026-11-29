@@ -47,6 +47,36 @@ describe('roles', () => {
 		});
 	});
 
+	it('a resume does not take back a role another session claimed after it last held it (D42)', () => {
+		const {w, p1, p2} = three();
+		const role = 'qa/baseline';
+		p1.k.claimRole(A, role);
+		const aHeldAt = p1.k.now();
+		w.advance(1000);
+		p2.k.claimRole(B, role, {takeover: true});
+		const bClaimedAt = p2.k.now();
+		// B is not live when A is loaded again, and A's transcript names the role.
+		p1.probe.dead.add(2);
+		w.advance(1000);
+		expect(p1.k.claimRole(A, role, {heldSince: aHeldAt})).toEqual({
+			ok: false,
+			holder: B,
+			takenAt: bClaimedAt,
+		});
+		expect(p1.k.roleHolder(role)).toBe(B);
+		// A holder that claimed before A last did is still replaced (a restart).
+		expect(p1.k.claimRole(A, role, {heldSince: p1.k.now()})).toMatchObject({
+			ok: true,
+			previous: B,
+		});
+		// And an explicit takeover always wins.
+		w.advance(1000);
+		p2.k.claimRole(B, role, {takeover: true});
+		expect(
+			p1.k.claimRole(A, role, {heldSince: aHeldAt, takeover: true}),
+		).toMatchObject({ok: true, previous: B});
+	});
+
 	it('refuses a malformed role', () => {
 		const {p1} = three();
 		expect(() => p1.k.claimRole(A, 'Push Lane!')).toThrow(/role/);

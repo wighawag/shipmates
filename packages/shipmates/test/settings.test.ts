@@ -37,11 +37,13 @@ describe('session settings outlive presence (D40)', () => {
 		const one = w.open(1);
 		one.k.register({sessionFile: A, cwd: '/r'});
 		one.k.update(A, {state: 'waiting-for-human', declaredWaiting: true});
+		one.k.humanAsk({from: A, question: 'which?'});
 		one.k.unregister(A);
 		one.k.register({sessionFile: A, cwd: '/r'});
 		expect(one.k.presence(A)).toMatchObject({
 			state: 'waiting-for-human',
 			declaredWaiting: true,
+			waitsForHuman: true,
 		});
 
 		// A new run clears the declaration; the next load is idle.
@@ -65,6 +67,7 @@ describe('session settings outlive presence (D40)', () => {
 			state: 'waiting-for-human',
 			declaredWaiting: true,
 		});
+		two.k.humanAsk({from: A, question: 'which?'});
 		one.probe.dead.add(2);
 		expect(one.k.isLive(A)).toBe(false);
 		expect(one.k.list()).toEqual([]);
@@ -127,6 +130,7 @@ describe('session settings outlive presence (D40)', () => {
 			sessionFile: A,
 			wake: true,
 			declaredWaiting: false,
+			waitsForHuman: false,
 			updatedAt: null,
 		});
 		k.update(A, {declaredWaiting: true});
@@ -141,14 +145,56 @@ describe('session settings outlive presence (D40)', () => {
 				sessionFile: B,
 				wake: false,
 				declaredWaiting: false,
+				waitsForHuman: false,
 				updatedAt: t + 1000,
 			},
-			{sessionFile: A, wake: true, declaredWaiting: true, updatedAt: t},
+			// Declared, but nothing open with the human: it holds nothing (D42).
+			{
+				sessionFile: A,
+				wake: true,
+				declaredWaiting: true,
+				waitsForHuman: false,
+				updatedAt: t,
+			},
 		]);
 		expect(k.setting(A)).toMatchObject({declaredWaiting: true});
 		// Back to the defaults: the row goes.
 		k.update(B, {wake: true});
 		expect(k.settings().map((s) => s.sessionFile)).toEqual([A]);
+	});
+
+	it('a declaration holds only while an item the session raised is open, or its answer unread (D42)', () => {
+		const w = world();
+		const {k} = w.open(1);
+		k.register({sessionFile: A, cwd: '/r'});
+		k.update(A, {state: 'waiting-for-human', declaredWaiting: true});
+		expect(k.waitsForHuman(A)).toBe(false);
+		expect(k.presence(A)).toMatchObject({
+			declaredWaiting: true,
+			waitsForHuman: false,
+		});
+		// Another session's item does not count.
+		k.humanAsk({from: B, question: 'not mine'});
+		expect(k.waitsForHuman(A)).toBe(false);
+		const item = k.humanAsk({from: A, question: 'which?'});
+		expect(k.waitsForHuman(A)).toBe(true);
+		expect(k.setting(A).waitsForHuman).toBe(true);
+		const answer = k.answerItem(item.id, 'that one', {channel: 'web'});
+		expect(k.waitsForHuman(A)).toBe(true); // answered, not yet read
+		k.markDelivered(A, [answer.id]);
+		expect(k.waitsForHuman(A)).toBe(false);
+		expect(k.presence(A)!.waitsForHuman).toBe(false);
+		// A stale declaration is not restored as the state on the next load.
+		k.unregister(A);
+		k.register({sessionFile: A, cwd: '/r'});
+		expect(k.presence(A)).toMatchObject({
+			state: 'idle',
+			declaredWaiting: true,
+		});
+		const again = k.humanAsk({from: A, question: 'and now?'});
+		expect(k.waitsForHuman(A)).toBe(true);
+		k.withdrawItem(A, again.id);
+		expect(k.waitsForHuman(A)).toBe(false);
 	});
 
 	it('the migration carries over a wake off set in a schema-2 database', () => {

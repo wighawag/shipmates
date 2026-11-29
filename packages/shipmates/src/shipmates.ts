@@ -85,12 +85,21 @@ type SettingRow = {
 	updated_at: number;
 };
 
-const toSetting = (r: SettingRow): SessionSetting => ({
-	sessionFile: r.session_file,
-	wake: r.wake === 1,
-	declaredWaiting: r.declared_waiting === 1,
-	updatedAt: r.updated_at,
-});
+/**
+ * D42: the session still owes the human's attention something: an item it
+ * raised is open, or answered with the answer still pending to it. A declared
+ * `waiting-for-human` holds other sessions' messages only while this is true.
+ * Both halves use an index (item_open, message_pending), as
+ * `outstandingItems` does.
+ */
+const owesHumanSql = (file: string) =>
+	`(EXISTS (SELECT 1 FROM item oi WHERE oi.state = 'open' AND oi.session_file = ${file})
+	OR EXISTS (SELECT 1 FROM message om JOIN item oi ON oi.id = om.item_id
+	           WHERE om.state = 'pending' AND om.to_kind = 'session' AND om.to_target = ${file}
+	             AND om.kind = 'answer' AND oi.session_file = ${file}))`;
+const OWES_HUMAN_SQL = owesHumanSql('?1');
+/** The same, for the headless child of `wakeCandidates`. */
+const OWES_CHILD_SQL = owesHumanSql('o.session_file');
 
 /** Presence with the session's own settings (D40); a session with no row has the defaults. */
 const PRESENCE_SELECT = `SELECT p.*, COALESCE(s.wake, 1) AS s_wake, COALESCE(s.declared_waiting, 0) AS s_declared_waiting
@@ -336,13 +345,10 @@ export class Shipmates {
 		this.tx(() => {
 			// A session that declared it waits for the human still does after an
 			// unload or a resume: it has not run since (D40).
-			const declared = this.db
-				.prepare(
-					`SELECT declared_waiting FROM session_setting WHERE session_file = ?`,
-				)
-				.get(input.sessionFile) as {declared_waiting: number} | undefined;
-			const state: SessionState =
-				declared?.declared_waiting === 1 ? 'waiting-for-human' : 'idle';
+			// D42: only while it still has an item open with the human.
+			const state: SessionState = this.waitsForHuman(input.sessionFile)
+				? 'waiting-for-human'
+				: 'idle';
 			this.db
 				.prepare(
 					`INSERT INTO presence(session_file, session_id, cwd, branch, state, pid, start_time, boot_id, host, registered_at, updated_at)
@@ -458,7 +464,7 @@ export class Shipmates {
 			this.cached(
 				`SELECT * FROM session_setting ORDER BY updated_at DESC, session_file`,
 			).all() as SettingRow[]
-		).map(toSetting);
+		).map((r) => this.toSetting(r));
 	}
 
 	/** D40: one session's settings; the defaults (`updatedAt` null) when it set none. */
@@ -467,8 +473,45 @@ export class Shipmates {
 			`SELECT * FROM session_setting WHERE session_file = ?`,
 		).get(sessionFile) as SettingRow | undefined;
 		return row
-			? toSetting(row)
-			: {sessionFile, wake: true, declaredWaiting: false, updatedAt: null};
+			? this.toSetting(row)
+			: {
+					sessionFile,
+					wake: true,
+					declaredWaiting: false,
+					waitsForHuman: false,
+					updatedAt: null,
+				};
+	}
+
+	/**
+	 * D42: the session declared `waiting-for-human` AND still has an item open
+	 * with the human (or its answer not yet read). Only then are other sessions'
+	 * messages held for the human. A declaration with nothing open is stale: on
+	 * 2026-11-28 a session declared it seconds after its last item was answered,
+	 * while it really waited for a peer's report; the report came after midnight
+	 * and sat pending until the human typed into the session to ask about it.
+	 */
+	waitsForHuman(sessionFile: string): boolean {
+		const row = this.cached(
+			`SELECT declared_waiting AS d FROM session_setting WHERE session_file = ?`,
+		).get(sessionFile) as {d: number} | undefined;
+		return row?.d === 1 && this.owesHuman(sessionFile);
+	}
+
+	private owesHuman(sessionFile: string): boolean {
+		return !!this.cached(`SELECT ${OWES_HUMAN_SQL} AS owes`).get(sessionFile)
+			?.owes;
+	}
+
+	private toSetting(r: SettingRow): SessionSetting {
+		const declaredWaiting = r.declared_waiting === 1;
+		return {
+			sessionFile: r.session_file,
+			wake: r.wake === 1,
+			declaredWaiting,
+			waitsForHuman: declaredWaiting && this.owesHuman(r.session_file),
+			updatedAt: r.updated_at,
+		};
 	}
 
 	presence(sessionFile: string): Presence | null {
@@ -496,11 +539,22 @@ export class Shipmates {
 
 	// ------------------------------------------------------------------- roles
 
+	/**
+	 * D9, with D42's `heldSince`: a resume re-claims the role its transcript
+	 * says it held, but not one another session claimed after that. Pass the
+	 * time this session last claimed it; a later claim by another session (live
+	 * or not) is then refused with `takenAt`. Without it, a session reloaded while
+	 * the role's new holder was not live took the role back and received its mail
+	 * (2026-11-29: a QA session gave the role up on the 26th, was loaded again
+	 * on the 29th, and a fix session's report went to it instead).
+	 */
 	claimRole(
 		sessionFile: string,
 		role: string,
-		opts: {takeover?: boolean} = {},
-	): {ok: true; previous: string | null} | {ok: false; holder: string} {
+		opts: {takeover?: boolean; heldSince?: number} = {},
+	):
+		| {ok: true; previous: string | null}
+		| {ok: false; holder: string; takenAt?: number} {
 		if (!ROLE_RE.test(role))
 			throw new ShipmatesError(
 				`invalid role ${JSON.stringify(role)}: use lower-case words joined by . _ : / - (e.g. template-tree/push)`,
@@ -508,10 +562,17 @@ export class Shipmates {
 			);
 		return this.tx(() => {
 			const row = this.db
-				.prepare(`SELECT session_file FROM role WHERE role = ?`)
-				.get(role) as {session_file: string} | undefined;
+				.prepare(`SELECT session_file, claimed_at FROM role WHERE role = ?`)
+				.get(role) as {session_file: string; claimed_at: number} | undefined;
 			const holder = row?.session_file ?? null;
 			if (holder === sessionFile) return {ok: true as const, previous: null};
+			if (
+				holder &&
+				!opts.takeover &&
+				opts.heldSince !== undefined &&
+				row!.claimed_at > opts.heldSince
+			)
+				return {ok: false as const, holder, takenAt: row!.claimed_at};
 			if (holder && this.isLive(holder) && !opts.takeover)
 				return {ok: false as const, holder};
 			this.db
@@ -1656,7 +1717,8 @@ export class Shipmates {
 	 * up (D40): never with wake off, and while it declared waiting-for-human only
 	 * for a message of origin `human` (D37). Without that, a child whose
 	 * human_ask timed out was restarted by its owner's next message, which that
-	 * run then delivered before the human answered.
+	 * run then delivered before the human answered. A declaration holds only
+	 * while the child still has an item open with the human (D42).
 	 */
 	wakeCandidates(owner: string): Ownership[] {
 		const rows = this.cached(
@@ -1669,11 +1731,11 @@ export class Shipmates {
 			   AND NOT EXISTS (SELECT 1 FROM archive a WHERE a.session_file = o.session_file)
 			   AND (EXISTS (SELECT 1 FROM message m WHERE m.state = 'pending' AND m.to_kind = 'session'
 			                  AND m.to_target = o.session_file AND m.created_at > COALESCE(s.at, -1)
-			                  AND (COALESCE(st.declared_waiting, 0) = 0 OR m.origin = 'human'))
+			                  AND (COALESCE(st.declared_waiting, 0) = 0 OR m.origin = 'human' OR NOT ${OWES_CHILD_SQL}))
 			     OR EXISTS (SELECT 1 FROM role r JOIN message m ON m.state = 'pending' AND m.to_kind = 'role'
 			                  AND m.to_target = r.role
 			                WHERE r.session_file = o.session_file AND m.created_at > COALESCE(s.at, -1)
-			                  AND (COALESCE(st.declared_waiting, 0) = 0 OR m.origin = 'human')))
+			                  AND (COALESCE(st.declared_waiting, 0) = 0 OR m.origin = 'human' OR NOT ${OWES_CHILD_SQL})))
 			 ORDER BY o.created_at`,
 		).all(owner) as OwnershipRow[];
 		return rows.map((r) => this.toOwnership(r));
@@ -1955,6 +2017,8 @@ export class Shipmates {
 			waitingOn: r.waiting_on,
 			wake: r.s_wake === 1,
 			declaredWaiting: r.s_declared_waiting === 1,
+			waitsForHuman:
+				r.s_declared_waiting === 1 && this.owesHuman(r.session_file),
 			live: this.probe.isAlive(this.identityOf(r)),
 			pid: r.pid,
 			updatedAt: r.updated_at,

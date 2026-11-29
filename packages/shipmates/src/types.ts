@@ -22,6 +22,11 @@ export interface Presence {
 	 * `wake`, kept per transcript file across an unload or a resume (D40).
 	 */
 	declaredWaiting: boolean;
+	/**
+	 * D42: `declaredWaiting` and an item it raised still open (or its answer
+	 * unread). Only this holds other sessions' messages for the human.
+	 */
+	waitsForHuman: boolean;
 	/** False once the process that registered it is gone. */
 	live: boolean;
 	pid: number;
@@ -39,6 +44,8 @@ export interface SessionSetting {
 	sessionFile: string;
 	wake: boolean;
 	declaredWaiting: boolean;
+	/** D42: the declaration still holds: an item it raised is open, or its answer unread. */
+	waitsForHuman: boolean;
 	updatedAt: number | null;
 }
 

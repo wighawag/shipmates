@@ -182,6 +182,7 @@ describe('wake candidates (D29)', () => {
 		k.claimRole(D, 'plan/d');
 		k.update(B, {wake: false});
 		k.update(D, {declaredWaiting: true});
+		const open = k.humanAsk({from: D, question: 'first?'});
 		k.send({from: A, to: B, text: 'for b'});
 		k.send({from: A, to: 'plan/d', text: 'for d, from an agent'});
 		expect(k.wakeCandidates(A)).toEqual([]);
@@ -192,6 +193,25 @@ describe('wake candidates (D29)', () => {
 
 		k.update(B, {wake: true});
 		expect(k.wakeCandidates(A).map((o) => o.session)).toEqual([B, D]);
+	});
+
+	it('a declaration with no open item holds nothing: an agent message wakes the child (D42)', () => {
+		const w = world();
+		const {k} = w.open(1);
+		k.recordOwnership({session: D, owner: A, folder: '/r', via: 'headless'});
+		k.update(D, {declaredWaiting: true});
+		const item = k.humanAsk({from: D, question: 'which?'});
+		k.send({from: A, to: D, text: 'your report, please'});
+		expect(k.wakeCandidates(A)).toEqual([]);
+		// The human answers and D reads the answer: nothing is open any more.
+		const m = k.answerItem(item.id, 'that one', {channel: 'web'});
+		expect(k.wakeCandidates(A).map((o) => o.session)).toEqual([D]);
+		k.markDelivered(D, [m.id]);
+		expect(k.wakeCandidates(A).map((o) => o.session)).toEqual([D]);
+		k.withdraw(A, k.pendingFor(D)[0].id);
+		k.humanAsk({from: D, question: 'another?'});
+		k.send({from: A, to: D, text: 'from an agent again'});
+		expect(k.wakeCandidates(A)).toEqual([]);
 	});
 });
 

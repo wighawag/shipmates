@@ -7,3 +7,5 @@ To pi, "waiting for the human" and "idle" are the same: settled, not streaming. 
 **Rejected:** treating every human-started session as waiting (in the template-tree flow every lane was human-started, so nothing would ever wake and the human would stay the mail carrier) and guessing from the last assistant text (silent when wrong).
 
 **Amended (2026-11-27, D40):** the declaration, and `/shipmates wake off`, are kept per transcript file (`session_setting`), not in presence, so they survive the session being unloaded and loaded again (a host's pool, a restart, `pi --resume`). A new run still clears the declaration; a fork, being a new file, inherits neither.
+
+**Amended (2026-11-29, D42):** a declaration holds other sessions' messages only while the session still has an item open with the human (or an answer it has not read). With nothing open it holds nothing, and a settled session whose last item closes reads `idle` again. A session that declared it while really waiting for another session's report sat on that report until the human typed into it.

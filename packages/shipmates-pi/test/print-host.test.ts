@@ -86,6 +86,8 @@ describe("a print-mode session in wherever's server (D36)", () => {
 	});
 
 	it("waiting for the human, it holds an agent's message and wakes for the human's inbox answer", async () => {
+		// D42: the declaration holds only while an item it raised is open.
+		const item = k.humanAsk({from: markedFile, question: 'Which branch?'});
 		k.send({
 			from: plainFile,
 			to: 'w/marked',
@@ -96,7 +98,6 @@ describe("a print-mode session in wherever's server (D36)", () => {
 			(s) => s === 'waiting-for-human',
 		);
 		expect(k.presence(markedFile)!.state).toBe('waiting-for-human');
-		const item = k.humanAsk({from: markedFile, question: 'Which branch?'});
 
 		// Another agent's message waits for the human (D3).
 		k.send({
@@ -135,6 +136,7 @@ describe("a print-mode session in wherever's server (D36)", () => {
 	};
 
 	it('a declared waiting-for-human survives an unload and a reload: agent messages stay held', async () => {
+		const item = k.humanAsk({from: markedFile, question: 'Go on?'});
 		k.send({
 			from: plainFile,
 			to: 'w/marked',
@@ -161,7 +163,6 @@ describe("a print-mode session in wherever's server (D36)", () => {
 		expect(k.pendingFor(markedFile)).toHaveLength(1);
 
 		// The human's answer still wakes it (D37), and that run ends the declaration.
-		const item = k.humanAsk({from: markedFile, question: 'Go on?'});
 		k.answerItem(
 			item.id,
 			'DO session_register {"status":"answered after reload"}',
@@ -176,6 +177,67 @@ describe("a print-mode session in wherever's server (D36)", () => {
 		expect(k.presence(markedFile)!.declaredWaiting).toBe(false);
 		await reload();
 		expect(k.presence(markedFile)!.state).toBe('idle');
+	});
+
+	it("declared waiting-for-human with no item open holds nothing: another session's report wakes it (D42)", async () => {
+		k.send({
+			from: plainFile,
+			to: 'w/marked',
+			text: 'DO session_register {"state":"waiting-for-human","status":"ready for reports"}',
+		});
+		await eventually(
+			() => k.presence(markedFile)?.status,
+			(s) => s === 'ready for reports',
+		);
+		// It settles idle, not waiting: nothing is open with the human.
+		const settled = await eventually(
+			() => k.presence(markedFile),
+			(p) => p?.state === 'idle',
+		);
+		expect(settled).toMatchObject({
+			declaredWaiting: true,
+			waitsForHuman: false,
+		});
+		await reload();
+		expect(k.presence(markedFile)!.state).toBe('idle');
+		k.send({
+			from: plainFile,
+			to: 'w/marked',
+			text: 'DO session_register {"status":"report read"}',
+		});
+		const status = await eventually(
+			() => k.presence(markedFile)?.status,
+			(s) => s === 'report read',
+		);
+		expect(status).toBe('report read');
+		expect(k.presence(markedFile)!.declaredWaiting).toBe(false);
+	});
+
+	it('the declaration lapses when its last item closes: then an agent message wakes it (D42)', async () => {
+		const item = k.humanAsk({from: markedFile, question: 'Still needed?'});
+		k.send({
+			from: plainFile,
+			to: 'w/marked',
+			text: 'DO session_register {"state":"waiting-for-human","status":"asked the human"}',
+		});
+		await eventually(
+			() => k.presence(markedFile),
+			(p) => p?.status === 'asked the human' && p.state === 'waiting-for-human',
+		);
+		k.send({
+			from: plainFile,
+			to: 'w/marked',
+			text: 'DO session_register {"status":"woken after the withdraw"}',
+		});
+		await quiet(1000); // ten polls
+		expect(k.pendingFor(markedFile)).toHaveLength(1);
+		// The question no longer stands (the session's human_withdraw, done here).
+		k.withdrawItem(markedFile, item.id);
+		const status = await eventually(
+			() => k.presence(markedFile)?.status,
+			(s) => s === 'woken after the withdraw',
+		);
+		expect(status).toBe('woken after the withdraw');
 	});
 
 	it('wake off survives an unload and a reload', async () => {

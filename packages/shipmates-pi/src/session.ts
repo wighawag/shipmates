@@ -56,6 +56,8 @@ export const ROLE_ENTRY = 'shipmates-role';
 
 type Entry = {
 	type: string;
+	/** pi stamps every entry (ISO 8601). */
+	timestamp?: string;
 	customType?: string;
 	details?: unknown;
 	data?: unknown;
@@ -198,25 +200,37 @@ export class SessionController {
 		const flagRole =
 			(this.pi.getFlag('shipmates-role') as string | undefined) ||
 			process.env.SHIPMATES_ROLE;
-		const roles = new Set<string>();
+		// Each role with when this session last claimed it (the entry's time), so
+		// a role another session claimed since is not taken back (D42). Null: no
+		// time known, or the human asked for it now (the flag): claim as before.
+		const roles = new Map<string, number | null>();
 		for (const e of ctx.sessionManager.getBranch() as unknown as Entry[]) {
 			if (e.type !== 'custom' || e.customType !== ROLE_ENTRY) continue;
 			const d = e.data as
 				{role?: string; sessionFile?: string; released?: boolean} | undefined;
 			if (!d?.role || d.sessionFile !== this.file) continue;
 			if (d.released) roles.delete(d.role);
-			else roles.add(d.role);
+			else {
+				const at = e.timestamp ? Date.parse(e.timestamp) : NaN;
+				roles.set(d.role, Number.isFinite(at) ? at : null);
+			}
 		}
-		if (flagRole) roles.add(flagRole);
+		if (flagRole) roles.set(flagRole, null);
 		// A spawned session's role is part of its ownership record (D23).
-		const spawnedAs = this.shipmates!.ownership(this.file!)?.role;
-		if (spawnedAs) roles.add(spawnedAs);
-		for (const role of roles) {
+		const own = this.shipmates!.ownership(this.file!);
+		if (own?.role && !roles.has(own.role)) roles.set(own.role, own.createdAt);
+		for (const [role, since] of roles) {
 			try {
-				const r = this.shipmates!.claimRole(this.file!, role);
+				const r = this.shipmates!.claimRole(
+					this.file!,
+					role,
+					since === null ? {} : {heldSince: since},
+				);
 				if (!r.ok)
 					this.notify(
-						`shipmates: role ${role} is held by a live session (${r.holder}); not taken.`,
+						r.takenAt !== undefined
+							? `shipmates: role ${role} was claimed by ${r.holder} after this session last held it; not taken back (session_register with takeover: true takes it).`
+							: `shipmates: role ${role} is held by a live session (${r.holder}); not taken.`,
 						'warning',
 					);
 				else if (role === flagRole) this.recordRole(role);
@@ -238,6 +252,17 @@ export class SessionController {
 		const w = this.waitingItem;
 		if (!w || w.dialog || this.stoppedByRequest || !this.active) return;
 		if (this.shipmates!.item(w.id)?.state === 'open') this.declareWaiting(true);
+	}
+
+	/**
+	 * D42: the declaration holds other sessions' messages only while an item
+	 * this session raised is still open with the human (or its answer unread).
+	 * A session that declared it with nothing open waits for something else, a
+	 * peer's report most often, and that report must wake it.
+	 */
+	waitsForHuman(): boolean {
+		if (!this.declaredWaiting) return false;
+		return !this.active || this.shipmates!.waitsForHuman(this.file!);
 	}
 
 	/** Declare (or clear) waiting-for-human; written through only when it changes. */
@@ -282,7 +307,7 @@ export class SessionController {
 		this.phase = 'settled';
 		if (!this.active) return;
 		this.reconcile();
-		this.setState(this.declaredWaiting ? 'waiting-for-human' : 'idle');
+		this.setState(this.waitsForHuman() ? 'waiting-for-human' : 'idle');
 		void this.refreshBranch();
 		this.onChange();
 	}
@@ -295,7 +320,9 @@ export class SessionController {
 				? 'waiting-for-human'
 				: this.phase === 'running'
 					? 'running'
-					: 'idle',
+					: this.waitsForHuman()
+						? 'waiting-for-human'
+						: 'idle',
 		);
 	}
 
@@ -430,6 +457,7 @@ export class SessionController {
 			this.handleStops();
 			this.wakeOwned();
 			this.refreshNotices();
+			this.lapseDeclaration();
 			// A real `pi -p` run never wakes itself (D29); a print-mode session in
 			// wherever's server does, or nothing would deliver to it (D36).
 			if (
@@ -449,7 +477,10 @@ export class SessionController {
 			const plan = planDelivery(
 				{
 					phase: 'settled',
-					declared: presence?.state ?? 'idle',
+					declared:
+						this.uiPrompt || presence?.waitsForHuman
+							? 'waiting-for-human'
+							: 'idle',
 					uiPrompt: this.uiPrompt,
 					editorBusy: this.editorBusy(),
 					wake: presence?.wake ?? true,
@@ -463,6 +494,22 @@ export class SessionController {
 		} catch (e) {
 			console.error('[shipmates] delivery failed:', e);
 		}
+	}
+
+	/**
+	 * D42: settled as waiting for the human, but the last item it raised is now
+	 * answered (and read) or withdrawn: it waits for the human no longer, so its
+	 * presence says idle, and other sessions' messages wake it again. Written
+	 * only when it changes, so the write's own change event does nothing.
+	 */
+	private lapseDeclaration(): void {
+		// Settled with no dialog and no tool: only a declaration says waiting, so
+		// a session that declared nothing costs no read on the poll path.
+		if (!this.declaredWaiting) return;
+		if (this.phase !== 'settled' || this.uiPrompt || this.toolState) return;
+		if (this.shipmates!.waitsForHuman(this.file!)) return;
+		if (this.shipmates!.presence(this.file!)?.state === 'waiting-for-human')
+			this.setState('idle');
 	}
 
 	/**
@@ -608,7 +655,8 @@ export class SessionController {
 			this.abortedAt = this.active ? this.shipmates!.now() : Date.now();
 			return undefined;
 		}
-		if (this.declaredWaiting) return undefined; // it just said it waits for the human: hold
+		// It just said it waits for the human, with an item open: hold (D42).
+		if (this.waitsForHuman()) return undefined;
 		const messages = this.take();
 		if (!messages.length) return undefined;
 		return {

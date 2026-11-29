@@ -108,7 +108,7 @@ const started = (p: Pi, from: number) =>
 describe('a lane that waits for the human', () => {
 	it('holds a question until the human speaks, then answers it; the asker waits for the answer', async () => {
 		await missiv.prompt(
-			'DO session_register {"state":"waiting-for-human","status":"S3 review: waiting for the human\'s answers"}',
+			'DO human_ask {"question":"1. ok? 2. license? 3. go?","blocking":false}\nDO session_register {"state":"waiting-for-human","status":"S3 review: waiting for the human\'s answers"}',
 		);
 		expect(k.presence(fileOf(missiv))!.state).toBe('waiting-for-human');
 
@@ -360,5 +360,23 @@ describe('a lane that comes back', () => {
 		expect(forkFile).not.toBe(file);
 		expect(k.roleHolder('template-tree/triggers')).toBe(file);
 		expect(k.presence(forkFile)!.roles).toEqual([]);
+	}, 30_000);
+
+	it('a resume does not take back a role another session claimed after it, even one not live now (D42)', async () => {
+		const file = fileOf(triggers);
+		if (k.isLive(file)) await triggers.stop();
+		// A successor took the address while it was away, and is gone too now.
+		const successor = '/nowhere/successor.jsonl';
+		k.claimRole(successor, 'template-tree/triggers', {takeover: true});
+		const back = Pi.start(w, 'triggers', ['--session', file]);
+		await back.prompt('DO session_list {}');
+		expect(k.isLive(file)).toBe(true);
+		expect(k.roleHolder('template-tree/triggers')).toBe(successor);
+		// Taking it back is an explicit act.
+		await back.prompt(
+			'DO session_register {"role":"template-tree/triggers","takeover":true}',
+		);
+		expect(k.roleHolder('template-tree/triggers')).toBe(file);
+		triggers = back;
 	}, 30_000);
 });
