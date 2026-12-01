@@ -588,6 +588,15 @@ export class SessionController {
 		return ids.length ? this.shipmates!.claim(this.file!, {ids}) : [];
 	}
 
+	/**
+	 * D43: a blocking wait (human_ask, session_wait) is a delivery point. The
+	 * tool claims what is pending and returns it as its result, so the agent
+	 * reads it before it waits, or instead of waiting on.
+	 */
+	takeForTool(filter: (m: Message) => boolean = () => true): Message[] {
+		return this.take(filter);
+	}
+
 	private payload(messages: Message[], woken: boolean) {
 		return {
 			customType: CUSTOM_TYPE as string,

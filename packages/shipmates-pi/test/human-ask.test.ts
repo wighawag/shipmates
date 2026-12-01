@@ -264,3 +264,104 @@ describe('human_ask in a long-lived print-mode session (D39)', () => {
 		expect(k.pendingFor(file)).toEqual([]);
 	});
 });
+
+// D43: a blocking wait is a delivery point. 2026-12-01: a relayed correction
+// reached a running session at 13:58:41; it raised a blocking item a minute
+// later, on the stale plan, and the correction was delivered only after the
+// run settled, once the human had answered (and pushes had gone ahead).
+describe('messages reach a session before and while it waits (D43)', () => {
+	it('with a message pending, human_ask raises nothing and returns the message', async () => {
+		await stateIs('idle');
+		const before = toolResults('human_ask').length;
+		const items = k.inbox().length;
+		// The tell runs first in the batch (pi starts parallel calls in order), so
+		// the message is pending when human_ask runs, as in the incident.
+		order(
+			'DO session_tell {"target":"w/asker","text":"correction: use develop"}\nDO human_ask {"question":"Push main?","timeoutSec":60}',
+		);
+		await results('human_ask', before + 1);
+		const result = toolResults('human_ask').at(-1)!;
+		expect(result.text).toContain('correction: use develop');
+		expect(result.text).toContain('not raised');
+		expect(k.inbox().length).toBe(items);
+		expect(k.inbox().some((i) => i.question === 'Push main?')).toBe(false);
+		expect(await stateIs('idle')).toBe('idle');
+		expect(k.pendingFor(file)).toEqual([]);
+		// Delivered once: in the tool result, not again at the settle (the one
+		// custom message with the words is the order that carried the directive).
+		expect(
+			messages().filter(
+				(m) =>
+					m.role === 'custom' && textOf(m).includes('correction: use develop'),
+			),
+		).toHaveLength(1);
+	}, 30_000);
+
+	it('a message arriving while a blocking human_ask waits ends the wait; the item stays open and can be waited on again', async () => {
+		const before = toolResults('human_ask').length;
+		order('DO human_ask {"question":"Merge it?","timeoutSec":60}');
+		const p = await eventually(
+			() => k.presence(file),
+			(p) => p?.state === 'waiting-for-human' && !!p.waitingOn,
+		);
+		const id = p!.waitingOn!;
+		k.send({
+			from: OTHER,
+			to: file,
+			text: 'the human says: do not merge yet',
+		});
+		await results('human_ask', before + 1);
+		const result = toolResults('human_ask').at(-1)!;
+		expect(result.text).toContain('the human says: do not merge yet');
+		expect(result.text).toContain(id);
+		expect(k.item(id)!.state).toBe('open');
+		expect(await stateIs('idle')).toBe('idle');
+		expect(k.pendingFor(file)).toEqual([]);
+
+		// Waiting on it again, by its id: the answer is the result.
+		order(`DO human_ask {"itemId":"${id}","timeoutSec":60}`);
+		await eventually(
+			() => k.presence(file),
+			(p) => p?.state === 'waiting-for-human' && p.waitingOn === id,
+		);
+		k.answerItem(id, 'merge after CI', {channel: 'web'});
+		await results('human_ask', before + 2);
+		expect(toolResults('human_ask').at(-1)!.text).toContain('merge after CI');
+		expect(await stateIs('idle')).toBe('idle');
+		expect(k.pendingFor(file)).toEqual([]);
+	}, 30_000);
+
+	it("waiting again on an item already answered returns its answer; on another session's item it refuses", async () => {
+		const mine = k.humanAsk({from: file, question: 'Tag?', blocking: true});
+		k.answerItem(mine.id, 'v2', {channel: 'web'});
+		const theirs = k.humanAsk({from: OTHER, question: 'Theirs?'});
+		const before = toolResults('human_ask').length;
+		order(`DO human_ask {"itemId":"${mine.id}"}`);
+		await results('human_ask', before + 1);
+		expect(toolResults('human_ask').at(-1)!.text).toContain('v2');
+		await stateIs('idle');
+		expect(k.pendingFor(file)).toEqual([]);
+		order(`DO human_ask {"itemId":"${theirs.id}"}`);
+		await results('human_ask', before + 2);
+		expect(toolResults('human_ask').at(-1)!.isError).toBe(true);
+		k.withdrawItem(OTHER, theirs.id);
+		await stateIs('idle');
+	}, 30_000);
+
+	it('a message arriving while session_wait waits ends the wait', async () => {
+		order(`DO session_ask {"target":"${OTHER}","question":"ready?"}`);
+		await results('session_ask', 1);
+		await stateIs('idle');
+		const qid = k.openQuestionsFrom(file).at(-1)!.id;
+		order(`DO session_wait {"questionId":"${qid}","timeoutSec":60}`);
+		await stateIs('waiting-for-session');
+		k.send({from: OTHER, to: file, text: 'not ready, new plan in m_x'});
+		await results('session_wait', 1);
+		const result = toolResults('session_wait').at(-1)!;
+		expect(result.text).toContain('new plan in m_x');
+		expect(result.text).toContain(qid);
+		expect(await stateIs('idle')).toBe('idle');
+		expect(k.pendingFor(file)).toEqual([]);
+		expect(k.question(qid)!.state).toBe('open');
+	}, 30_000);
+});

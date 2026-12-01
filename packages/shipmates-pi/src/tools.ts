@@ -4,6 +4,7 @@ import {
 	SESSION_ANSWER_CHANNEL,
 	ShipmatesError,
 	readTail,
+	type Message,
 	type Origin,
 	type Presence,
 	type Relay,
@@ -16,6 +17,7 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 import {Type, type TSchema} from 'typebox';
 import {
+	formatDelivery,
 	formatItem,
 	formatOwnership,
 	formatPresence,
@@ -83,6 +85,27 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 		return ctl.shipmates!;
 	};
 	const self = () => ctl.file!;
+
+	/**
+	 * D43: a blocking wait is a delivery point. Claim what is pending for this
+	 * session (but `except`), and hand it over as the tool's result: delivered
+	 * once it is in the result, or given back when the run was aborted, since
+	 * pi may then drop the result (the next run delivers it).
+	 */
+	const arrived = (
+		signal: AbortSignal | undefined,
+		except: (m: Message) => boolean = () => false,
+	): string | null => {
+		const messages = ctl.takeForTool((m) => !except(m));
+		if (!messages.length) return null;
+		const ids = messages.map((m) => m.id);
+		if (signal?.aborted) {
+			k().release(ids);
+			return null;
+		}
+		k().markDelivered(self(), ids);
+		return formatDelivery(messages, {woken: false});
+	};
 
 	const relayOf = (p: {
 		origin?: string;
@@ -424,7 +447,7 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 		name: 'session_wait',
 		label: 'Session Wait',
 		description:
-			'Wait for a question you asked: returns on the answer, when the target settles without answering, when someone asks YOU a question (answer it, then wait again), on timeout (default 900 s, max 7200 s) or on abort. Give questionId, or target to wait on your latest open question to it.',
+			'Wait for a question you asked: returns on the answer, when the target settles without answering, when a message reaches you (a question to you included: read it, answer if asked, then wait again), on timeout (default 900 s, max 7200 s) or on abort. Give questionId, or target to wait on your latest open question to it.',
 		promptSnippet: 'Wait for the answer to a question you asked (shipmates)',
 		parameters: Type.Object({
 			questionId: Type.Optional(Type.String()),
@@ -447,10 +470,24 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 			const since = k().now();
 			const deadline =
 				Date.now() + Math.min(Math.max(p.timeoutSec ?? 900, 1), 7200) * 1000;
+			const waited = qid;
 			ctl.setToolState('waiting-for-session', qid);
 			try {
 				for (;;) {
 					const st = k().waitStatus({waiter: self(), questionId: qid, since});
+					if (st && st.status !== 'asked')
+						return ok(describeWait(st), {status: st.status});
+					// D43: anything that arrived (a question to this session included)
+					// may change what it waits for, so it reads it now, not after.
+					const got = arrived(
+						signal,
+						(m) => m.kind === 'answer' && m.questionId === waited,
+					);
+					if (got)
+						return ok(
+							`messages arrived while you waited on ${qid}, which is still open (wait again with session_wait once you have read them):\n${got}`,
+							{status: 'messages'},
+						);
 					if (st) return ok(describeWait(st), {status: st.status});
 					if (signal?.aborted)
 						return ok(`session_wait: aborted; ${qid} is still open`);
@@ -618,11 +655,19 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 		name: 'human_ask',
 		label: 'Human Ask',
 		description:
-			'Ask the HUMAN something and WAIT for the answer: it goes to their one attention inbox (and their phone, in wherever), and the answer is this tool\'s result, origin "human". The human may also simply reply in this conversation: that answers it too. On timeout (timeoutSec, default 1800, max 7200) this session is declared waiting-for-human and you must end your turn: the answer will wake you. blocking: false returns at once; pass it ONLY when you have independent work to do meanwhile (the answer then arrives as a message; when that work runs out, end your turn after session_register state "waiting-for-human"). onBehalfOf: question ids (q_...) of other sessions this item answers, so an orchestrator can merge questions and relay the answer (origin human-relayed, relayItem).',
+			'Ask the HUMAN something and WAIT for the answer: it goes to their one attention inbox (and their phone, in wherever), and the answer is this tool\'s result, origin "human". The human may also simply reply in this conversation: that answers it too. On timeout (timeoutSec, default 1800, max 7200) this session is declared waiting-for-human and you must end your turn: the answer will wake you. Messages from other sessions come first: if any are pending, nothing is raised and they are the result (read them, then ask again if the question still stands); if one arrives while you wait, the wait ends with it and the item stays open (withdraw it with human_withdraw if the question changed, or wait on it again with itemId). blocking: false returns at once; pass it ONLY when you have independent work to do meanwhile (the answer then arrives as a message; when that work runs out, end your turn after session_register state "waiting-for-human"). onBehalfOf: question ids (q_...) of other sessions this item answers, so an orchestrator can merge questions and relay the answer (origin human-relayed, relayItem).',
 		promptSnippet:
 			'Ask the human through their attention inbox and wait for the answer (shipmates)',
 		parameters: Type.Object({
-			question: Type.String(),
+			question: Type.Optional(
+				Type.String({description: 'The question. Required unless itemId.'}),
+			),
+			itemId: Type.Optional(
+				Type.String({
+					description:
+						'Wait again on an item (h_...) you raised and that is still open, instead of raising a new one (after a wait ended because a message arrived).',
+				}),
+			),
 			options: Type.Optional(Type.Array(Type.String())),
 			blocking: Type.Optional(
 				Type.Boolean({
@@ -642,27 +687,62 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 			// D39: blocking unless the agent opts out. A non-blocking default let an
 			// agent ask and carry on with nothing left to do (seen 2026-11-22).
 			const blocking = p.blocking !== false;
-			const item = k().humanAsk({
-				from: self(),
-				question: p.question,
-				options: p.options,
-				blocking,
-				onBehalfOf: p.onBehalfOf,
-			});
+			if (p.itemId && !blocking)
+				return fail(
+					'human_ask: itemId waits on an item, so it cannot be non-blocking',
+				);
+			if (!p.itemId && !p.question)
+				return fail(
+					'human_ask: give a question, or the itemId of an item to wait on',
+				);
+			const again = p.itemId ? k().item(p.itemId) : null;
+			if (p.itemId) {
+				if (!again || again.session !== self())
+					return fail(
+						`human_ask: ${p.itemId} is not an item this session raised`,
+					);
+				if (again.state === 'withdrawn')
+					return ok(`${again.id} was withdrawn`, {itemId: again.id});
+			}
+			// D43: what reached this session first may change the question. The
+			// human must not answer a question its asker would no longer ask.
+			if (again?.state !== 'answered') {
+				const got = arrived(signal);
+				if (got)
+					return ok(
+						again
+							? `messages reached you first; ${again.id} is still open. Read them: withdraw it (human_withdraw) if they change the question, or wait on it again with human_ask itemId.\n${got}`
+							: `not raised: messages reached you first. Read them, then call human_ask again if the question still stands.\n${got}`,
+						{itemId: again?.id, messages: true},
+					);
+			}
+			const item =
+				again ??
+				k().humanAsk({
+					from: self(),
+					question: p.question,
+					options: p.options,
+					blocking,
+					onBehalfOf: p.onBehalfOf,
+				});
 			if (!blocking)
 				return ok(
 					`raised ${item.id} in the human's inbox (not blocking). Go on with your independent work; the answer arrives as a message (origin human) at the end of the turn it comes in, and if your status line names this item, update it then. Once that work runs out, call session_register with state "waiting-for-human" and end your turn: the answer wakes you.`,
 					{itemId: item.id},
 				);
-			const dialog = ctx.mode === 'tui' && ctx.hasUI;
+			// Waiting again on an item already answered: its answer is the result.
+			const dialog = item.state === 'open' && ctx.mode === 'tui' && ctx.hasUI;
 			ctl.setToolState('waiting-for-human', item.id);
 			ctl.waitingItem = {id: item.id, dialog};
+			// Messages that arrived in the instant the item closed: in the result too.
+			let also = '';
 			try {
 				if (dialog) {
 					// Typed by the human in this terminal's dialog: a human act (ADR 0003).
-					const answer = p.options?.length
-						? await ctx.ui.select(`shipmates: ${p.question}`, p.options)
-						: await ctx.ui.input(`shipmates: ${p.question}`, 'your answer');
+					const options = item.options ?? [];
+					const answer = options.length
+						? await ctx.ui.select(`shipmates: ${item.question}`, options)
+						: await ctx.ui.input(`shipmates: ${item.question}`, 'your answer');
 					if (answer === undefined)
 						return ok(
 							`the human dismissed the dialog; ${item.id} stays in their inbox and the answer will arrive as a message`,
@@ -690,12 +770,24 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 								{itemId: item.id, timedOut: true},
 							);
 						}
+						// D43: a message that arrives meanwhile ends the wait (the answer's
+						// own message is the result below, not this).
+						const got = arrived(signal, (m) => m.itemId === item.id);
+						if (got && k().item(item.id)?.state === 'open')
+							return ok(
+								`messages arrived while you waited; ${item.id} is still open in the human's inbox. Read them: if they change the question, withdraw it (human_withdraw) and ask again; if not, wait on it again with human_ask itemId "${item.id}".\n${got}`,
+								{itemId: item.id, messages: true},
+							);
+						if (got) {
+							also = `\n\n${got}`;
+							break;
+						}
 						await sleep(WAIT_POLL_MS, signal);
 					}
 				}
 				const done = k().item(item.id)!;
 				if (done.state === 'withdrawn')
-					return ok(`${item.id} was withdrawn`, {itemId: item.id});
+					return ok(`${item.id} was withdrawn${also}`, {itemId: item.id});
 				// Answered: an earlier timeout's declaration no longer holds.
 				ctl.declareWaiting(false);
 				// The answer is in this tool result, so it is delivered; unless the run
@@ -713,7 +805,7 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 						? 'replying in this session'
 						: `on ${done.answerChannel}`;
 				return ok(
-					`the human answered ${item.id} (origin human, ${where}):\n${done.answer}`,
+					`the human answered ${item.id} (origin human, ${where}):\n${done.answer}${also}`,
 					{itemId: item.id, channel: done.answerChannel},
 				);
 			} finally {
