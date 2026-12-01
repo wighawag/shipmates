@@ -237,7 +237,11 @@ describe('provenance', () => {
 
 describe('supersede', () => {
 	it('a corrected message replaces the wrong one, which is never delivered', async () => {
-		await triggers.prompt('DO session_register {"state":"waiting-for-human"}');
+		// D42: the declaration holds only with an item open; without one, the
+		// tell woke triggers on the next poll, racing the supersede (seen on CI).
+		await triggers.prompt(
+			'DO human_ask {"question":"Which version?","blocking":false}\nDO session_register {"state":"waiting-for-human"}',
+		);
 		await push.prompt(
 			'DO session_tell {"target":"template-tree/triggers","text":"missiv-identity 0.1.0 is published"}',
 		);
