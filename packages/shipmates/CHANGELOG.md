@@ -1,5 +1,11 @@
 # shipmates
 
+## 0.6.1
+
+### Patch Changes
+
+- b5a1a13: Build with TypeScript 6 (the `node` types are now listed in `tsconfig.json`, since TypeScript 6 no longer includes every `@types` package by default). No runtime change.
+
 ## 0.6.0
 
 ### Minor Changes

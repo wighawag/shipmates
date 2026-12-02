@@ -1,5 +1,13 @@
 # @shipmates/pi
 
+## 0.8.1
+
+### Patch Changes
+
+- b5a1a13: Build with TypeScript 6 (the `node` types are now listed in `tsconfig.json`, since TypeScript 6 no longer includes every `@types` package by default). No runtime change.
+- Updated dependencies [b5a1a13]
+  - shipmates@0.6.1
+
 ## 0.8.0
 
 ### Minor Changes

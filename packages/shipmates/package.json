@@ -1,6 +1,6 @@
 {
 	"name": "shipmates",
-	"version": "0.6.0",
+	"version": "0.6.1",
 	"description": "Sessions that know about each other: presence, roles, messages with provenance, questions and an attention inbox for agent sessions (pi and friends), on SQLite",
 	"license": "AGPL-3.0-only",
 	"repository": {
