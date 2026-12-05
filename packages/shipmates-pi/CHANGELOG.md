@@ -1,5 +1,18 @@
 # @shipmates/pi
 
+## 0.9.0
+
+### Minor Changes
+
+- ffa7401: `session_spawn` says how the child runs: `model` (what `pi --model` accepts, e.g. `sonnet` or `anthropic/claude-sonnet-4-5:high`), `thinking`, `tools`, `excludeTools` and `appendSystemPrompt`. They are checked in the spawner, so an unknown model or a bad value is refused at once, and the shipmates tools a child needs to reach its owner are always kept. A terminal child gets the pi flags (again on a wake), and a host gets them as `SpawnRequest.run` (spec D44).
+
+### Patch Changes
+
+- b5a1a13: Build with TypeScript 6 (the `node` types are now listed in `tsconfig.json`, since TypeScript 6 no longer includes every `@types` package by default). No runtime change.
+- Updated dependencies [ffa7401]
+- Updated dependencies [b5a1a13]
+  - shipmates@0.7.0
+
 ## 0.8.0
 
 ### Minor Changes
