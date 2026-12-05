@@ -1,5 +1,15 @@
 import {describe, expect, it} from 'vitest';
-import {piCommand, planTerminalSpawn, planWake} from '../src/spawn.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+	checkRun,
+	modelResolver,
+	piCommand,
+	REACH_TOOLS,
+	spawnSession,
+	planTerminalSpawn,
+	planWake,
+} from '../src/spawn.js';
 
 const base = {
 	folder: '/r/lane',
@@ -75,6 +85,163 @@ describe('the terminal spawn plan (D19, D28)', () => {
 			'-p',
 		]);
 		expect(plan.env).toEqual({});
+	});
+
+	it('passes the run after the command, so it overrides the command own --model, on spawn and on wake', () => {
+		const env = {SHIPMATES_SPAWN_COMMAND: '["pi","--model","x"]'};
+		const run = {
+			model: {provider: 'p', id: 'm'},
+			thinking: 'high',
+			tools: ['read', 'session_tell'],
+			excludeTools: ['bash'],
+			appendSystemPrompt: 'never push',
+		};
+		const runArgv = [
+			'--model',
+			'p/m',
+			'--thinking',
+			'high',
+			'--tools',
+			'read,session_tell',
+			'--exclude-tools',
+			'bash',
+			'--append-system-prompt',
+			'never push',
+		];
+		const spawn = planTerminalSpawn({...base, env, run});
+		expect([spawn.command, ...spawn.args.slice(0, 14)]).toEqual([
+			'pi',
+			'--model',
+			'x',
+			...runArgv,
+			'--session-id',
+			'sid-1',
+		]);
+		const pane = planTerminalSpawn({
+			...base,
+			env: {ZELLIJ: '0'},
+			run: {model: {provider: 'p', id: 'm'}},
+		});
+		expect(pane.args.slice(8, 11)).toEqual(['pi', '--model', 'p/m']);
+		// pi keeps neither a tools allowlist, nor exclusions, nor an appended prompt in the session: a wake passes them again.
+		const wake = planWake({env, sessionFile: '/s/c.jsonl', folder: '/r', run});
+		expect(wake.args.slice(2, 14)).toEqual([
+			...runArgv,
+			'--session',
+			'/s/c.jsonl',
+		]);
+	});
+
+	it('checks the run: thinking levels, and never cuts a child off from its owner (D44)', () => {
+		expect(checkRun({prompt: 'x'})).toEqual({run: undefined, notes: []});
+		expect(checkRun({prompt: 'x', thinking: 'low'}).run).toEqual({
+			thinking: 'low',
+		});
+		expect(() => checkRun({prompt: 'x', thinking: 'huge'})).toThrow(
+			/thinking must be one of/,
+		);
+		// An explicit thinking wins over the model suffix.
+		const resolve = () => ({
+			model: {provider: 'p', id: 'm'},
+			thinking: 'high',
+		});
+		expect(
+			checkRun({prompt: 'x', model: 'm:high', thinking: 'off'}, resolve).run,
+		).toEqual({model: {provider: 'p', id: 'm'}, thinking: 'off'});
+		expect(() => checkRun({prompt: 'x', model: 'm'})).toThrow(
+			/cannot resolve models/,
+		);
+
+		// An allowlist gets the reach tools; a pattern that already covers one is enough.
+		const ro = checkRun({prompt: 'x', tools: ['read', 'grep', 'human_*']});
+		expect(ro.run!.tools).toEqual([
+			'read',
+			'grep',
+			'human_*',
+			...REACH_TOOLS.filter((n) => !n.startsWith('human_')),
+		]);
+		expect(ro.run!.tools).not.toContain('session_spawn');
+		expect(ro.notes.join()).toContain('were added');
+		// Changes to the defaults get +name for each.
+		expect(checkRun({prompt: 'x', tools: ['-bash']}).run!.tools).toEqual([
+			'-bash',
+			...REACH_TOOLS.map((n) => `+${n}`),
+		]);
+		expect(() => checkRun({prompt: 'x', tools: ['-session_tell']})).toThrow(
+			/cut the child off/,
+		);
+		expect(() => checkRun({prompt: 'x', tools: ['read', '-bash']})).toThrow(
+			/cannot be mixed/,
+		);
+		// pi splits on commas, so this is a mix too.
+		expect(() => checkRun({prompt: 'x', tools: ['-bash,read']})).toThrow(
+			/cannot be mixed/,
+		);
+		// pi refuses patterns in +/- entries at startup, after the child would bind.
+		expect(() => checkRun({prompt: 'x', tools: ['-mcp__*']})).toThrow(
+			/not patterns/,
+		);
+
+		expect(
+			checkRun({prompt: 'x', excludeTools: ['bash', 'session_spawn']}).run,
+		).toEqual({excludeTools: ['bash', 'session_spawn']});
+		expect(() => checkRun({prompt: 'x', excludeTools: ['session_*']})).toThrow(
+			/session_\* would disable session_register/,
+		);
+
+		expect(
+			checkRun({prompt: 'x', appendSystemPrompt: ' never push '}).run,
+		).toEqual({appendSystemPrompt: 'never push'});
+		expect(() =>
+			checkRun({prompt: 'x', appendSystemPrompt: 'a'.repeat(9000)}),
+		).toThrow(/8 KB/);
+	});
+
+	it('refuses a model a --provider in SHIPMATES_SPAWN_COMMAND would override, before recording anything', async () => {
+		await expect(
+			spawnSession(
+				{} as never,
+				'owner',
+				{prompt: 'x', model: 'm'},
+				{
+					cwd: '/',
+					env: {SHIPMATES_SPAWN_COMMAND: '["pi","--provider","a"]'},
+					resolveModel: () => ({model: {provider: 'p', id: 'm'}}),
+				},
+			),
+		).rejects.toThrow(/--provider/);
+	});
+
+	it('every reach tool is a real shipmates tool', () => {
+		const src = fs.readFileSync(
+			path.resolve(import.meta.dirname, '../src/tools.ts'),
+			'utf8',
+		);
+		for (const name of REACH_TOOLS) expect(src).toContain(`name: '${name}'`);
+	});
+
+	it('resolves a model the way pi --model does, and refuses one it cannot find', async () => {
+		const all = [
+			{provider: 'anthropic', id: 'claude-sonnet-4-5'},
+			{provider: 'anthropic', id: 'claude-haiku-4-5'},
+			{provider: 'openai', id: 'gpt-5'},
+			{provider: 'azure', id: 'gpt-5'},
+		];
+		const resolve = await modelResolver({
+			getAll: () => all as never,
+			hasConfiguredAuth: () => true,
+		});
+		expect(resolve('openai/gpt-5').model).toEqual({
+			provider: 'openai',
+			id: 'gpt-5',
+		});
+		expect(resolve('sonnet:high')).toMatchObject({
+			model: {provider: 'anthropic', id: 'claude-sonnet-4-5'},
+			thinking: 'high',
+		});
+		expect(() => resolve('nope-zzz')).toThrow(/not found/);
+		// Two authenticated providers serve it: pi refuses to pick one.
+		expect(() => resolve('gpt-5')).toThrow(/ambiguous/);
 	});
 
 	it('SHIPMATES_SPAWN_COMMAND must be a JSON array of strings', () => {

@@ -37,6 +37,7 @@ export type {
 	HumanInputEnd,
 	HumanInputMark,
 	ShipmatesHost,
+	SpawnRun,
 	SpawnRequest,
 	SpawnResult,
 	StopOutcome,

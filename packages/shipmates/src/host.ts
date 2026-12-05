@@ -44,6 +44,24 @@ export interface HumanInputEnd {
 }
 
 /**
+ * How a spawned session runs (D44), checked by the spawner: `model` is exact
+ * (resolved the way `pi --model` resolves a pattern), `thinking` a pi thinking
+ * level, and `tools` already includes the shipmates tools a child needs to be
+ * reached and to report. Each field mirrors the pi flag of the same name.
+ */
+export interface SpawnRun {
+	model?: {provider: string; id: string};
+	/** `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. */
+	thinking?: string;
+	/** pi's `--tools`: an allowlist (names or `*` patterns), or only `+name`/`-name` changes to the defaults. */
+	tools?: string[];
+	/** pi's `--exclude-tools`: names or `*` patterns to disable. */
+	excludeTools?: string[];
+	/** pi's `--append-system-prompt`: text added to the system prompt (pi reads it as a file if it names one). */
+	appendSystemPrompt?: string;
+}
+
+/**
  * A session asks its host for a new session it will own (D23, D28). shipmates has
  * already recorded the spawn (`spawnId`) and created the worktree, if any.
  */
@@ -68,6 +86,12 @@ export interface SpawnRequest {
 	fork?: {sessionFile: string; entryId?: string};
 	/** Informational: the worktree shipmates created for `folder`. */
 	worktree?: {repo: string; branch: string; path: string};
+	/**
+	 * How to run the new session (D44); an absent field means the host's
+	 * default. A host that cannot honour a field must reject the spawn rather
+	 * than ignore it: `tools` and `excludeTools` are limits the owner relies on.
+	 */
+	run?: SpawnRun;
 }
 
 export interface SpawnResult {

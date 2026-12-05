@@ -25,7 +25,7 @@ import {
 	formatTail,
 } from './format.js';
 import type {SessionController} from './session.js';
-import {spawnSession} from './spawn.js';
+import {modelResolver, spawnSession} from './spawn.js';
 
 type Result = {
 	content: {type: 'text'; text: string}[];
@@ -507,7 +507,7 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 		name: 'session_spawn',
 		label: 'Session Spawn',
 		description:
-			'Start a new session that YOU own, in a folder, with a first prompt. The prompt reaches it as a shipmates message from you (origin agent), never as the human. Optional: role (its address), fork (start from a transcript, up to entryId), worktree (create ~/dev/worktrees/<repo>/<branch> with git worktree add, and run there). Returns the new session file and its presence. You can session_tell, session_ask and session_read it, and stop its current turn with session_stop.',
+			'Start a new session that YOU own, in a folder, with a first prompt. The prompt reaches it as a shipmates message from you (origin agent), never as the human. Optional: role (its address), fork (start from a transcript, up to entryId), worktree (create ~/dev/worktrees/<repo>/<branch> with git worktree add, and run there), and how it runs: model, thinking, tools, excludeTools, appendSystemPrompt (defaults: the usual ones). Returns the new session file and its presence. You can session_tell, session_ask and session_read it, and stop its current turn with session_stop.',
 		promptSnippet: 'Start a session you own, with a first prompt (shipmates)',
 		parameters: Type.Object({
 			folder: Type.String({
@@ -531,6 +531,36 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 					branch: Type.String(),
 				}),
 			),
+			model: Type.Optional(
+				Type.String({
+					description:
+						'The model it runs, as pi --model takes it: "provider/id" or a pattern such as "sonnet", optionally with ":<thinking>" (e.g. "anthropic/claude-sonnet-4-5:high"). Resolved before spawning; an unknown or ambiguous name is refused.',
+				}),
+			),
+			thinking: Type.Optional(
+				Type.String({
+					description:
+						'Its thinking level: off, minimal, low, medium, high, xhigh or max. Wins over a :<thinking> suffix on model.',
+				}),
+			),
+			tools: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						'The tools it may use, as pi --tools takes them: names or * patterns (e.g. ["read","grep","find","ls"] for a read-only lane), or only "+name"/"-name" changes to the defaults. The shipmates tools it needs to reach you are always added; session_spawn and session_stop are not, so list them if it should spawn.',
+				}),
+			),
+			excludeTools: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						'Tools to disable, as pi --exclude-tools takes them (names or * patterns, e.g. ["bash","session_spawn"]). Refused if it would disable a tool it needs to reach you.',
+				}),
+			),
+			appendSystemPrompt: Type.Optional(
+				Type.String({
+					description:
+						'Text added to its system prompt (8 KB max): standing rules for the lane that must survive compaction, unlike the first prompt. It replaces any APPEND_SYSTEM.md the child would otherwise load (pi reads that file only when no text is given).',
+				}),
+			),
 		}),
 		async run(p, _id, signal, ctx) {
 			const out = await spawnSession(
@@ -542,8 +572,20 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 					role: p.role,
 					fork: p.fork,
 					worktree: p.worktree,
+					model: p.model,
+					thinking: p.thinking,
+					tools: p.tools,
+					excludeTools: p.excludeTools,
+					appendSystemPrompt: p.appendSystemPrompt,
 				},
-				{cwd: ctx.cwd, env: process.env, signal},
+				{
+					cwd: ctx.cwd,
+					env: process.env,
+					signal,
+					resolveModel: p.model?.trim()
+						? await modelResolver(ctx.modelRegistry)
+						: undefined,
+				},
 			);
 			const o = out.ownership;
 			const head = o.session

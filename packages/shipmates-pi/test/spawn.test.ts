@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {openShipmates, type Shipmates} from 'shipmates';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {REACH_TOOLS} from '../src/spawn.js';
 import {
 	anyAlive,
 	endWorld,
@@ -109,7 +110,7 @@ describe('a host spawns a child the orchestrator owns', () => {
 
 	it("the child's first prompt arrives from the owner, origin agent, and the child answers back", async () => {
 		const spawned = await orch.prompt(
-			'DO session_spawn {"folder":"../child","role":"t/child","prompt":"first job: say hello. DO session_tell {\\"target\\":\\"orchestrator:t\\",\\"text\\":\\"child here, hello\\"}"}',
+			'DO session_spawn {"folder":"../child","role":"t/child","model":"brain","thinking":"off","tools":["read","bash"],"prompt":"first job: say hello. DO session_tell {\\"target\\":\\"orchestrator:t\\",\\"text\\":\\"child here, hello\\"}"}',
 		);
 		expect(toolResult(spawned, 'session_spawn')).toContain('via host');
 		child = k.roleHolder('t/child')!;
@@ -125,9 +126,16 @@ describe('a host spawns a child the orchestrator owns', () => {
 				folder: path.join(w.root, 'child'),
 				title: 't/child',
 				role: 't/child',
+				run: {
+					// The pattern, resolved against the owner's own model registry.
+					model: {provider: 'faux', id: 'brain'},
+					thinking: 'off',
+					tools: ['read', 'bash', ...REACH_TOOLS],
+				},
 			},
 		});
 		expect(req.req.prompt).toBeUndefined();
+		expect(k.ownership(child)!.detail.run).toEqual(req.req.run);
 
 		// The child answered: the orchestrator is woken by it.
 		await delivered(k, 'child here, hello');
@@ -177,6 +185,17 @@ describe('a host spawns a child the orchestrator owns', () => {
 			jsonl(path.join(w.root, 'host.jsonl')).filter((e) => e.type === 'stop'),
 		).toEqual([]);
 		expect(k.openStops(child)).toEqual([]);
+	}, 30_000);
+
+	it('a model nobody serves is refused before anything is spawned', async () => {
+		const events = await other.prompt(
+			'DO session_spawn {"folder":"../child","prompt":"x","model":"nope-zzz"}',
+		);
+		expect(toolResult(events, 'session_spawn')).toContain('not found');
+		expect(
+			jsonl(path.join(w.root, 'host.jsonl')).filter((e) => e.type === 'spawn'),
+		).toHaveLength(1);
+		expect(k.ownedBy(k.roleHolder('t/other')!)).toEqual([]);
 	}, 30_000);
 
 	it("the owner's session_stop aborts the child's running turn and nothing else", async () => {
@@ -293,7 +312,7 @@ describe('the terminal default: a headless pi -p child', () => {
 
 	it('spawns into a new worktree, in its own process group; the first prompt joins the -p run, and the child answers', async () => {
 		const events = await orch.prompt(
-			'DO session_spawn {"folder":"../repo","role":"h/child","worktree":{"branch":"lane-a"},"prompt":"DO bash {\\"command\\":\\"sleep 0.5\\"}\\nDO session_tell {\\"target\\":\\"orchestrator:h\\",\\"text\\":\\"headless here\\"}"}',
+			'DO session_spawn {"folder":"../repo","role":"h/child","worktree":{"branch":"lane-a"},"model":"faux/brain:off","tools":["bash"],"excludeTools":["session_spawn"],"appendSystemPrompt":"You are a headless lane.","prompt":"DO bash {\\"command\\":\\"sleep 0.5\\"}\\nDO session_tell {\\"target\\":\\"orchestrator:h\\",\\"text\\":\\"headless here\\"}"}',
 		);
 		const result = toolResult(events, 'session_spawn');
 		expect(result).toContain('via headless');
@@ -311,7 +330,16 @@ describe('the terminal default: a headless pi -p child', () => {
 			via: 'headless',
 			folder: wt,
 			owner: k.roleHolder('orchestrator:h'),
-			detail: {worktree: {branch: 'lane-a', path: wt}},
+			detail: {
+				worktree: {branch: 'lane-a', path: wt},
+				run: {
+					model: {provider: 'faux', id: 'brain'},
+					thinking: 'off',
+					tools: ['bash', ...REACH_TOOLS],
+					excludeTools: ['session_spawn'],
+					appendSystemPrompt: 'You are a headless lane.',
+				},
+			},
 		});
 		// Its own process group, while it runs.
 		const p = await eventually(

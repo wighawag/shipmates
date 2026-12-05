@@ -10,6 +10,7 @@ import {
 	type Shipmates,
 	type Ownership,
 	type Presence,
+	type SpawnRun,
 	type SpawnVia,
 } from 'shipmates';
 
@@ -51,6 +52,233 @@ export interface SpawnParams {
 	role?: string;
 	fork?: {sessionFile: string; entryId?: string};
 	worktree?: {repo?: string; branch: string};
+	/** What `pi --model` takes: `provider/id` or a pattern, optionally `:<thinking>`. */
+	model?: string;
+	/** A pi thinking level; wins over a `:<thinking>` suffix on `model`. */
+	thinking?: string;
+	/** pi's `--tools`; the reach tools are added (REACH_TOOLS). */
+	tools?: string[];
+	/** pi's `--exclude-tools`; refused if it would disable a reach tool. */
+	excludeTools?: string[];
+	/** pi's `--append-system-prompt`. */
+	appendSystemPrompt?: string;
+}
+
+/** Turns what the caller typed into an exact model, or throws a ShipmatesError. */
+export type ResolveModel = (text: string) => {
+	model: {provider: string; id: string};
+	thinking?: string;
+	warning?: string;
+};
+
+/** The part of pi's ModelRegistry (`ctx.modelRegistry`) a resolver reads. */
+export interface ModelCatalog {
+	getAll(): {provider: string; id: string}[];
+	hasConfiguredAuth(model: {provider: string; id: string}): boolean;
+}
+
+/**
+ * Resolve a model the way `pi --model` does (pi's own resolveCliModel: exact
+ * `provider/id`, else a fuzzy pattern, a `:<thinking>` suffix, authenticated
+ * providers breaking ties), against the spawner's registry. Done in the
+ * spawner, not left to the child, so an unknown or ambiguous name is refused at
+ * once instead of a child that exits before it binds (a 30 s wait, then a log
+ * to read), and a host gets an exact `provider/id` it need not resolve itself.
+ */
+export async function modelResolver(
+	catalog: ModelCatalog,
+): Promise<ResolveModel> {
+	const {resolveCliModel} = await import('@earendil-works/pi-coding-agent');
+	// resolveCliModel reads a ModelRuntime; these are the two members it uses.
+	const modelRuntime = {
+		getModels: () => catalog.getAll(),
+		hasConfiguredAuth: (provider: string) =>
+			catalog
+				.getAll()
+				.some((m) => m.provider === provider && catalog.hasConfiguredAuth(m)),
+	};
+	return (text) => {
+		const r = resolveCliModel({
+			cliModel: text,
+			modelRuntime: modelRuntime as never,
+		});
+		if (!r.model)
+			throw new ShipmatesError(
+				r.error ?? `model ${text} not found`,
+				'bad-model',
+			);
+		return {
+			model: {provider: r.model.provider, id: r.model.id},
+			thinking: r.thinkingLevel,
+			warning: r.warning,
+		};
+	};
+}
+
+/** pi's thinking levels (pi 1.4's VALID_THINKING_LEVELS, which it does not export). */
+export const THINKING_LEVELS = [
+	'off',
+	'minimal',
+	'low',
+	'medium',
+	'high',
+	'xhigh',
+	'max',
+];
+
+/**
+ * The shipmates tools a child needs to be reached and to report: always added
+ * to a `tools` list, and never excluded (D44). An orchestrator that lists a
+ * read-only lane's tools does not mean to cut it off from its owner. Not here:
+ * session_spawn and session_stop, which act on other sessions, so a lane can be
+ * kept from spawning. The names must match tools.ts (a test checks it).
+ */
+export const REACH_TOOLS = [
+	'session_register',
+	'session_list',
+	'session_read',
+	'session_tell',
+	'session_ask',
+	'session_answer',
+	'session_wait',
+	'session_supersede',
+	'session_withdraw',
+	'human_ask',
+	'human_withdraw',
+	'human_answers',
+];
+
+/** A pi tool pattern: a name, with `*` matching anything. */
+function globMatch(pattern: string, name: string): boolean {
+	const re = pattern
+		.split('*')
+		.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+		.join('.*');
+	return new RegExp(`^${re}$`).test(name);
+}
+
+const isModifier = (entry: string) =>
+	entry.startsWith('+') || entry.startsWith('-');
+
+/**
+ * Check what the caller asked for and turn it into a SpawnRun (D44), throwing a
+ * ShipmatesError for what pi would refuse or what would cut the child off.
+ */
+export function checkRun(
+	params: SpawnParams,
+	resolveModel?: ResolveModel,
+): {run?: SpawnRun; notes: string[]} {
+	const run: SpawnRun = {};
+	const notes: string[] = [];
+	if (params.model?.trim()) {
+		if (!resolveModel)
+			throw new ShipmatesError(
+				'this session cannot resolve models; spawn without one',
+				'bad-model',
+			);
+		const r = resolveModel(params.model.trim());
+		run.model = r.model;
+		if (r.thinking) run.thinking = r.thinking;
+		if (r.warning) notes.push(r.warning);
+	}
+	if (params.thinking) {
+		if (!THINKING_LEVELS.includes(params.thinking))
+			throw new ShipmatesError(
+				`thinking must be one of ${THINKING_LEVELS.join(', ')}`,
+				'bad-run',
+			);
+		run.thinking = params.thinking;
+	}
+	// pi splits each flag value on commas, so "-bash,read" is two entries.
+	const entries = (list?: string[]) =>
+		(list ?? [])
+			.flatMap((t) => t.split(','))
+			.map((t) => t.trim())
+			.filter(Boolean);
+	const tools = entries(params.tools);
+	if (tools.length) {
+		const modifiers = tools.filter(isModifier);
+		if (modifiers.length && modifiers.length < tools.length)
+			throw new ShipmatesError(
+				'tools: names cannot be mixed with +name or -name entries',
+				'bad-run',
+			);
+		if (modifiers.length) {
+			const pattern = modifiers.find((m) => m.includes('*'));
+			if (pattern)
+				throw new ShipmatesError(
+					`tools: +name and -name entries take exact tool names, not patterns: ${pattern}`,
+					'bad-run',
+				);
+			// Changes to pi's defaults: refuse removing a reach tool, add them all.
+			const cut = modifiers.find(
+				(m) => m.startsWith('-') && REACH_TOOLS.includes(m.slice(1)),
+			);
+			if (cut)
+				throw new ShipmatesError(
+					`tools: ${cut} would cut the child off from its owner`,
+					'bad-run',
+				);
+			run.tools = [
+				...tools,
+				...REACH_TOOLS.filter((n) => !tools.includes(`+${n}`)).map(
+					(n) => `+${n}`,
+				),
+			];
+		} else {
+			const added = REACH_TOOLS.filter(
+				(n) => !tools.some((t) => globMatch(t, n)),
+			);
+			run.tools = [...tools, ...added];
+			if (added.length)
+				notes.push(
+					'the shipmates tools it needs to report were added to tools',
+				);
+		}
+	}
+	const exclude = entries(params.excludeTools);
+	if (exclude.length) {
+		for (const pattern of exclude) {
+			const hit = REACH_TOOLS.find((n) => globMatch(pattern, n));
+			if (hit)
+				throw new ShipmatesError(
+					`excludeTools: ${pattern} would disable ${hit}, which the child needs to reach its owner; name the tools to exclude (e.g. session_spawn)`,
+					'bad-run',
+				);
+		}
+		run.excludeTools = exclude;
+	}
+	const append = params.appendSystemPrompt?.trim();
+	if (append) {
+		// The same bound as the first prompt: it is an argument on a command line.
+		if (Buffer.byteLength(append) > 8192)
+			throw new ShipmatesError(
+				'appendSystemPrompt is over 8 KB; point at a file in git instead',
+				'bad-run',
+			);
+		run.appendSystemPrompt = append;
+	}
+	return {run: Object.keys(run).length ? run : undefined, notes};
+}
+
+/**
+ * The pi arguments for a run, placed after the command so they override its
+ * own `--model`, `--thinking`, `--tools` and `--exclude-tools` (pi keeps the
+ * last); an `--append-system-prompt` adds to the command's own instead.
+ */
+export function runArgs(run?: SpawnRun): string[] {
+	if (!run) return [];
+	return [
+		...(run.model ? ['--model', `${run.model.provider}/${run.model.id}`] : []),
+		...(run.thinking ? ['--thinking', run.thinking] : []),
+		...(run.tools ? ['--tools', run.tools.join(',')] : []),
+		...(run.excludeTools
+			? ['--exclude-tools', run.excludeTools.join(',')]
+			: []),
+		...(run.appendSystemPrompt
+			? ['--append-system-prompt', run.appendSystemPrompt]
+			: []),
+	];
 }
 
 export interface SpawnOutcome {
@@ -115,8 +343,9 @@ export function planTerminalSpawn(input: {
 	fork?: {sessionFile: string};
 	/** A fork at an entry, already written by forkAt: start from this file. */
 	forkFile?: string;
+	run?: SpawnRun;
 }): ProcessPlan {
-	const pi = piCommand(input.env);
+	const pi = [...piCommand(input.env), ...runArgs(input.run)];
 	const session = input.forkFile
 		? ['--session', input.forkFile]
 		: input.fork
@@ -155,8 +384,15 @@ export function planWake(input: {
 	env: NodeJS.ProcessEnv;
 	sessionFile: string;
 	folder: string;
+	/**
+	 * How the child was spawned to run (D44), passed again: pi keeps neither a
+	 * tools allowlist, nor exclusions, nor an appended prompt in the session,
+	 * and although it restores the model, a `--model` in SHIPMATES_SPAWN_COMMAND
+	 * would win over that.
+	 */
+	run?: SpawnRun;
 }): ProcessPlan {
-	const pi = piCommand(input.env);
+	const pi = [...piCommand(input.env), ...runArgs(input.run)];
 	return {
 		kind: 'headless',
 		command: pi[0],
@@ -321,10 +557,30 @@ export async function spawnSession(
 	k: Shipmates,
 	owner: string,
 	params: SpawnParams,
-	opts: {cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal},
+	opts: {
+		cwd: string;
+		env: NodeJS.ProcessEnv;
+		signal?: AbortSignal;
+		resolveModel?: ResolveModel;
+	},
 ): Promise<SpawnOutcome> {
 	if (!params.prompt?.trim())
 		throw new ShipmatesError('a spawn needs a prompt', 'empty');
+	const {run, notes} = checkRun(params, opts.resolveModel);
+	// With `--provider` in the command, pi searches only that provider for the
+	// run's `--model` and falls back to a custom id there: the wrong model, with
+	// only a warning in the child's log.
+	if (
+		run?.model &&
+		!currentHost()?.spawn &&
+		piCommand(opts.env).includes('--provider')
+	)
+		throw new ShipmatesError(
+			'SHIPMATES_SPAWN_COMMAND has --provider, which would override the model asked for; use --model provider/id there instead',
+			'bad-model',
+		);
+	const withWarning = (note: string | null) =>
+		[note, ...notes].filter(Boolean).join('; ') || null;
 	let folder = path.resolve(opts.cwd, params.folder ?? '.');
 	let worktree: {repo: string; branch: string; path: string} | undefined;
 	if (params.worktree) {
@@ -356,7 +612,7 @@ export async function spawnSession(
 		const sp = k.beginSpawn({
 			...base,
 			via: 'host',
-			detail: {fork, worktree},
+			detail: {fork, worktree, run},
 		});
 		const res = await host.spawn({
 			spawnId: sp.id,
@@ -366,6 +622,7 @@ export async function spawnSession(
 			role: params.role,
 			fork,
 			worktree,
+			run,
 		});
 		k.bindSpawn(sp.id, res.sessionFile);
 		// The host's session may already be up; claim its role for it. It
@@ -383,7 +640,11 @@ export async function spawnSession(
 			5_000,
 			opts.signal,
 		);
-		return {ownership: k.ownership(res.sessionFile)!, presence, note};
+		return {
+			ownership: k.ownership(res.sessionFile)!,
+			presence,
+			note: withWarning(note),
+		};
 	}
 
 	let sessionId: string = randomUUID();
@@ -397,7 +658,7 @@ export async function spawnSession(
 	const sp = k.beginSpawn({
 		...base,
 		via,
-		detail: {sessionId, fork, worktree},
+		detail: {sessionId, fork, worktree, run},
 	});
 	const plan = planTerminalSpawn({
 		env: opts.env,
@@ -408,6 +669,7 @@ export async function spawnSession(
 		title,
 		fork,
 		forkFile,
+		run,
 	});
 	const started = Date.now();
 	const pid = await startDetached(plan, sp.id);
@@ -420,12 +682,16 @@ export async function spawnSession(
 		return {
 			ownership: k.spawnRecord(sp.id)!,
 			presence: null,
-			note: `started (${plan.kind}, pid ${pid}) but it did not come up within ${BIND_TIMEOUT_MS / 1000} s; it binds itself when its pi starts. Check ${path.join(defaultStateDir(), 'spawn-logs', sp.id + '.log')}.`,
+			note: withWarning(
+				`started (${plan.kind}, pid ${pid}) but it did not come up within ${BIND_TIMEOUT_MS / 1000} s; it binds itself when its pi starts. Check ${path.join(defaultStateDir(), 'spawn-logs', sp.id + '.log')}.`,
+			),
 		};
 	const presence = k.presence(bound);
 	return {
 		ownership: k.ownership(bound)!,
 		presence: presence?.live ? presence : null,
-		note: `${plan.kind}, pid ${pid}, up in ${Date.now() - started} ms`,
+		note: withWarning(
+			`${plan.kind}, pid ${pid}, up in ${Date.now() - started} ms`,
+		),
 	};
 }

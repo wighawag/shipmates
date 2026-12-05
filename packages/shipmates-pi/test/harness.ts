@@ -24,10 +24,10 @@ function piCommand(world: World): string[] {
 		BRAIN,
 		'-e',
 		HOST,
-		'--provider',
-		'faux',
+		// provider/id, not --provider: a spawn's own --model (D44) is appended
+		// after this, and --provider would scope that one too.
 		'--model',
-		'brain',
+		'faux/brain',
 		'--session-dir',
 		world.sessionDir,
 	];

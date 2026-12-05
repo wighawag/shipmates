@@ -5,6 +5,7 @@ import {
 	type Shipmates,
 	type Message,
 	type SessionState,
+	type SpawnRun,
 } from 'shipmates';
 import type {
 	ExtensionAPI,
@@ -547,7 +548,12 @@ export class SessionController {
 				continue;
 			}
 			startDetached(
-				planWake({env: process.env, sessionFile: child, folder: o.folder}),
+				planWake({
+					env: process.env,
+					sessionFile: child,
+					folder: o.folder,
+					run: o.detail.run as SpawnRun | undefined,
+				}),
 				o.id,
 			).catch((e) =>
 				this.notify(
