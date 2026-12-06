@@ -3,6 +3,12 @@ import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// Static, never `await import(...)`: pi loads an extension with jiti, whose
+// aliases resolve pi's own packages only in modules it transforms, and a built
+// module that names this package only in a dynamic import() is loaded natively
+// (measured), so Node looks for it beside the extension, where an install (a
+// nix store path) has no peer dependency: "Cannot find package".
+import {resolveCliModel, SessionManager} from '@earendil-works/pi-coding-agent';
 import {
 	currentHost,
 	defaultStateDir,
@@ -88,7 +94,6 @@ export interface ModelCatalog {
 export async function modelResolver(
 	catalog: ModelCatalog,
 ): Promise<ResolveModel> {
-	const {resolveCliModel} = await import('@earendil-works/pi-coding-agent');
 	// resolveCliModel reads a ModelRuntime; these are the two members it uses.
 	const modelRuntime = {
 		getModels: () => catalog.getAll(),
@@ -520,7 +525,6 @@ export async function forkAt(
 	entryId: string,
 	folder: string,
 ): Promise<{file: string; sessionId: string}> {
-	const {SessionManager} = await import('@earendil-works/pi-coding-agent');
 	const dir = SessionManager.create(folder).getSessionDir();
 	const sm = SessionManager.open(source, dir, folder);
 	if (!sm.getEntry(entryId))
