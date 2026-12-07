@@ -37,3 +37,13 @@
 ## Never stage or commit unless asked
 
 Do not run `git add`, commit, push or publish unless the user explicitly asks. Leave changes unstaged.
+
+## Shipping
+
+What "ship it" means here (the global rule in the user's AGENTS.md says when to cascade):
+
+- Release: add a changeset, push to `main`, then merge the "Version Packages" PR.
+- Consumers:
+  - `wherever` depends on `shipmates` and `@shipmates/pi`. Bump it when a release changes anything wherever calls or ships (the core API, the store schema, the pi extension). Skip it for CLI-only, docs or test-only changes. Ship that bump by wherever's own Shipping section.
+  - `nixos-modules` packages `@shipmates/pi` for every host (`pkgs/shipmates-pi.nix`, with its package lock). Bump it only when `@shipmates/pi` itself got a new version.
+- The installed versions must move together: when wherever and `nixos-modules` both bump, `../my-boxes` takes both in ONE commit (see commit 9970ce5 there), so no host runs a wherever and a `shipmates-pi` built against different shipmates versions.
