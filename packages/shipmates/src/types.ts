@@ -49,6 +49,20 @@ export interface SessionSetting {
 	updatedAt: number | null;
 }
 
+/**
+ * A host that loads a session again when a message waits for it (D46), such
+ * as wherever's pool for a session it unloaded. `live`: the host process that
+ * made the mark runs now; when it does not, the session is loaded once that
+ * host starts again (and marks it anew).
+ */
+export interface Resumer {
+	sessionFile: string;
+	/** The host's name, as a sender reads it: `wherever`. */
+	name: string;
+	live: boolean;
+	at: number;
+}
+
 /** The human words a human-relayed message carries, verbatim, and where they were said. */
 export interface Relay {
 	text: string;

@@ -14,6 +14,7 @@ import {
 	type Presence,
 	type Question,
 	type Relay,
+	type Resumer,
 	type SessionSetting,
 	type SessionState,
 	type StatusFacts,
@@ -439,6 +440,67 @@ export class Shipmates {
 				`DELETE FROM session_setting WHERE session_file = ? AND wake = 1 AND declared_waiting = 0`,
 			)
 			.run(sessionFile);
+	}
+
+	/**
+	 * D46: this process is a host that will load `sessionFile` again when a
+	 * message waits for it (wherever's pool, for a session it unloaded). Stamped
+	 * with this process's identity, so `resumer()` can say whether it still
+	 * runs. A host marks a session when it unloads it, marks again every session
+	 * it would reload when it starts, and clears the mark when it stops reloading
+	 * one. Whoever marked last owns the mark.
+	 */
+	markResumer(sessionFile: string, opts: {name: string}): void {
+		const me = this.probe.self();
+		this.tx(() => {
+			this.db
+				.prepare(
+					`INSERT OR REPLACE INTO resumer(session_file, name, pid, start_time, boot_id, machine, at)
+					 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+				)
+				.run(
+					sessionFile,
+					opts.name,
+					me.pid,
+					me.startTime,
+					me.bootId,
+					me.host,
+					this.now(),
+				);
+		});
+	}
+
+	/** D46: no host loads `sessionFile` again for its mail any more. */
+	clearResumer(sessionFile: string): void {
+		this.tx(() => {
+			this.db
+				.prepare(`DELETE FROM resumer WHERE session_file = ?`)
+				.run(sessionFile);
+		});
+	}
+
+	/** D46: the host that loads `sessionFile` again for its mail, if any, and whether it runs now. */
+	resumer(sessionFile: string): Resumer | null {
+		const r = this.cached(`SELECT * FROM resumer WHERE session_file = ?`).get(
+			sessionFile,
+		) as
+			| {
+					session_file: string;
+					name: string;
+					pid: number;
+					start_time: string | null;
+					boot_id: string | null;
+					machine: string | null;
+					at: number;
+			  }
+			| undefined;
+		if (!r) return null;
+		return {
+			sessionFile: r.session_file,
+			name: r.name,
+			live: this.probe.isAlive(this.identityOf({...r, host: r.machine})),
+			at: r.at,
+		};
 	}
 
 	unregister(sessionFile: string): void {
@@ -1909,6 +1971,7 @@ export class Shipmates {
 				.run(finished);
 			this.pruneOwnership(t);
 			this.pruneSettings(t);
+			this.pruneResumers(t);
 			for (const row of dead)
 				if (!this.probe.isAlive(this.identityOf(row)))
 					this.db
@@ -1969,6 +2032,22 @@ export class Shipmates {
 			if (!fs.existsSync(session_file) && !this.isLive(session_file))
 				this.db
 					.prepare(`DELETE FROM session_setting WHERE session_file = ?`)
+					.run(session_file);
+	}
+
+	/**
+	 * D46: a host's mark goes like a setting (D40): once the transcript is gone,
+	 * nobody runs it, and it was last made over 30 days ago. A host whose process
+	 * died keeps its marks: it reloads those sessions when it starts again.
+	 */
+	private pruneResumers(t: number): void {
+		const old = this.db
+			.prepare(`SELECT session_file FROM resumer WHERE at < ?`)
+			.all(t - 30 * DAY) as {session_file: string}[];
+		for (const {session_file} of old)
+			if (!fs.existsSync(session_file) && !this.isLive(session_file))
+				this.db
+					.prepare(`DELETE FROM resumer WHERE session_file = ?`)
 					.run(session_file);
 	}
 

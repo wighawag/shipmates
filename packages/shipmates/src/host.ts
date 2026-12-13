@@ -109,6 +109,12 @@ export type StopOutcome = 'stopped' | 'not-running' | 'not-mine';
  * How a host delivers, notifies, spawns and stops (D20). The pi extension is the
  * default host for a terminal pi; wherever implements its own through its
  * session pool. Every member is optional: a host provides what it can.
+ *
+ * A host that loads a session again when a message waits for it (wherever's
+ * pool, for the sessions it unloads) also says so in the database, so senders
+ * in any process can tell (D46): `Shipmates.markResumer(file, {name})` as the
+ * session leaves it, again for every such session when the host starts, and
+ * `clearResumer(file)` when it stops reloading one.
  */
 export interface ShipmatesHost {
 	/** Deliver messages into a session the host runs. 'held' leaves them pending. */

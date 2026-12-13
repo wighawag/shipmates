@@ -179,6 +179,22 @@ CREATE TABLE session_setting(
 INSERT INTO session_setting(session_file, wake, updated_at)
   SELECT session_file, 0, updated_at FROM presence WHERE wake = 0;
 `,
+	// 4: a host that loads a session again for its mail (D46).
+	`
+-- A host (wherever's pool) marks each session it unloaded and will load again
+-- when a message waits for it, stamped with the host process's identity, so a
+-- sender can tell such a session from a terminal pi that exited (both have no
+-- presence) and whether that host runs now. Pruned like session_setting.
+CREATE TABLE resumer(
+  session_file TEXT PRIMARY KEY,
+  name TEXT NOT NULL,          -- the host, as the sender reads it: 'wherever'
+  pid INTEGER NOT NULL,
+  start_time TEXT,
+  boot_id TEXT,
+  machine TEXT,                -- the probe's host name, as presence.host
+  at INTEGER NOT NULL
+);
+`,
 ];
 
 export function defaultStateDir(): string {
