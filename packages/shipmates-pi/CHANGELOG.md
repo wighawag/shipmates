@@ -1,5 +1,14 @@
 # @shipmates/pi
 
+## 0.9.2
+
+### Patch Changes
+
+- 124324c: session_tell, session_ask, session_read and session_spawn say when a message reaches the receiver (a `delivery:` line: now, during its current run, within seconds because its owner or host starts it, held for the human, or only when someone resumes it) and, after a send, whether to wait for its reply or hand the work on. Before, a message to a session that was not live read "waits until it resumes" even when its host or owner was about to start it, and an orchestrator spawned a fork to do the same work.
+- c0e3ffe: A host marks the sessions it loads again for their mail (`markResumer`, `clearResumer`, `resumer`; schema migration 4), and the delivery line uses it: a session wherever unloaded reads "within seconds: wherever unloaded it and is running" (or "when wherever starts again"), and a session no owner or host starts reads "only when someone resumes it", instead of naming both outcomes. Older shipmates copies refuse the migrated database: upgrade wherever and the pi extension together.
+- Updated dependencies [c0e3ffe]
+  - shipmates@0.8.0
+
 ## 0.9.1
 
 ### Patch Changes
