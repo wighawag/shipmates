@@ -1,7 +1,7 @@
 ---
 title: "not live: the message waits until it resumes" hid that a host or an owner starts the session within seconds
 type: observation
-status: wording fixed; one gap open
+status: wording fixed (D45); gap closed in shipmates (D46), wherever side to do
 spotted: 2026-12-13
 ---
 
@@ -28,10 +28,12 @@ For a live receiver the old result already showed its state; it now also says wh
 
 ## What changed
 
-`session_tell` / `session_ask` / `session_read` / `session_wait`'s timeout now print a `delivery:` line computed by `deliveryOutlook` (`packages/shipmates-pi/src/outlook.ts`): now, during its current run, within seconds, held for the human, only when someone resumes it, or "cannot tell from here". After a send, a second line says what to do: wait for a session that will start (a fork would do the work twice), or `session_withdraw` and hand the work on when only a resume starts it. `session_spawn`'s fork description says a fork is a new session for a second line of work, and that more work for an existing session is a `session_tell`, live or not. The guideline and the skill say the same.
+`session_tell` / `session_ask` / `session_read` / `session_wait`'s timeout now print a `delivery:` line computed by `deliveryOutlook` (`packages/shipmates-pi/src/outlook.ts`): now, during its current run, within seconds, held for the human, only when someone resumes it, or (until D46 below) "cannot tell from here". After a send, a second line says what to do: wait for a session that will start (a fork would do the work twice), or `session_withdraw` and hand the work on when only a resume starts it. `session_spawn`'s fork description says a fork is a new session for a second line of work, and that more work for an existing session is a `session_tell`, live or not. The guideline and the skill say the same.
 
-## Gap still open
+## The gap, closed in shipmates (D46); wherever's side to do
 
-The sender cannot tell an unowned session that wherever unloaded (woken within seconds) from a terminal pi that exited (never woken): presence is deleted on unload in both cases, and wherever's list of the sessions it unloaded (`shipmates-unloaded.json`) is its own file. So that case prints "depends on where it ran" with both outcomes, and advises checking with `session_read` before handing the work on. The same blind spot makes the line too pessimistic for a headless or zellij child that the human later opened in wherever and wherever then unloaded: wherever wakes it, the line says only a resume does. That direction is safe, since the advice is to `session_withdraw` first, which fails once the message was delivered. Closing it needs a fact in shipmates' database, for example a host recording at unload that it will load the session again for mail (a `session_setting` column, so a migration), or a host member that answers the question, which works only in the host's own process. Not done: it is a schema or host-contract change, for the human to decide.
+The sender could not tell an unowned session that wherever unloaded (woken within seconds) from a terminal pi that exited (never woken): presence is deleted on unload in both cases, and wherever's list of the sessions it unloaded (`shipmates-unloaded.json`) is its own file. The human chose to make the wording precise rather than wake more sessions (2026-12-13). D46 adds `markResumer` / `clearResumer` / `resumer` (migration 4): a host marks each session it will load again, stamped with its own process, and the delivery line reads the mark first.
+
+wherever must now call them (`server/src/shipmates-host.ts`): `markResumer(file, {name: 'wherever'})` in `noteUnloaded`, inside its existing try/catch; for every entry of `unloaded` and `children` once the shipmates connection first exists (not in `load()`, which runs in the constructor before `ShipmatesService.open()` has opened the database; the first `wakeEvicted` call, which `open()` triggers, is the place), so the stamp is the running server; `clearResumer(file)` in `forget` and where an entry is dropped because its transcript is gone. Until then, a session wherever unloads reads "only when someone resumes it" (with the advice to withdraw before handing the work on, which is safe), so the wherever change should ship with the shipmates release that adds the migration.
 
 Also not done: the CLI's `shipmates tell` prints no delivery line (humans and scripts use it; the same function could serve it if wanted).
