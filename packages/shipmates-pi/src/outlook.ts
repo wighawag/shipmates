@@ -1,4 +1,10 @@
-import type {ArchiveMark, Ownership, Presence, SessionSetting} from 'shipmates';
+import type {
+	ArchiveMark,
+	Ownership,
+	Presence,
+	Resumer,
+	SessionSetting,
+} from 'shipmates';
 
 /**
  * When a message reaches a session, as far as the sender can tell, so an agent
@@ -7,8 +13,7 @@ import type {ArchiveMark, Ownership, Presence, SessionSetting} from 'shipmates';
  * - `now`: it reads the message at once (it is idle, or blocked in a wait).
  * - `soon`: something starts it or its run reaches it within seconds.
  * - `held-for-human`: it waits on an item it raised; it reads it after the human acts.
- * - `on-resume`: nothing starts it; only a resume (a human, a returning owner) does.
- * - `unknown`: depends on where it ran, which this process cannot see.
+ * - `on-resume`: nothing starts it; only a resume (a human, a returning owner or host) does.
  *
  * Found on 2026-12-13: an orchestrator told an exited child it owned and read
  * "(not live: the message waits until it resumes)" as "nothing will happen
@@ -17,8 +22,7 @@ import type {ArchiveMark, Ownership, Presence, SessionSetting} from 'shipmates';
  * the same task. The old line was true for a terminal session and false for a
  * host's child or an owner's headless child, and it did not say which.
  */
-export type OutlookWhen =
-	'now' | 'soon' | 'held-for-human' | 'on-resume' | 'unknown';
+export type OutlookWhen = 'now' | 'soon' | 'held-for-human' | 'on-resume';
 
 export interface Outlook {
 	when: OutlookWhen;
@@ -38,14 +42,20 @@ export interface OutlookInput {
 	self: string;
 	ownerLabel: string | null;
 	ownerLive: boolean;
+	/** A host that loads it again for its mail (D46), and whether that host runs now. */
+	resumer: Pick<Resumer, 'name' | 'live'> | null;
 }
 
 /** What starts a session that is not live, when it has a message it acts on. */
 type Starter =
-	| {kind: 'host'}
+	| {
+			kind: 'host';
+			name: string;
+			how: 'spawned' | 'unloaded';
+			confirmed: boolean;
+	  }
 	| {kind: 'owner'; mine: boolean}
-	| {kind: 'none'; why: string; until?: string}
-	| {kind: 'unknown'};
+	| {kind: 'none'; why: string; until?: string};
 
 /**
  * Mirrors the rules that start a session: `planDelivery` for a live one (D3,
@@ -113,17 +123,11 @@ export function deliveryOutlook(i: OutlookInput): Outlook {
 		});
 		switch (s.kind) {
 			case 'host':
-				return held('its host loads it again once the human answers');
+				return held(`${s.name} loads it again once the human answers`);
 			case 'owner':
 				return held(
 					`${s.mine ? 'your own' : "its owner's"} process starts it once the human answers`,
 				);
-			// Its run after the human cannot be told apart from here: say both.
-			case 'unknown':
-				return {
-					when: 'unknown',
-					text: `held for the human, then depends on where it ran: it is not live and waits on an inbox item it raised. Once the human answers, wherever loads it again if wherever unloaded it; a terminal pi that exited waits until someone resumes it (${resume}).`,
-				};
 			case 'none':
 				return {
 					when: 'on-resume',
@@ -135,7 +139,11 @@ export function deliveryOutlook(i: OutlookInput): Outlook {
 		case 'host':
 			return {
 				when: 'soon',
-				text: 'within seconds: it was spawned through its host (wherever), which loads it again to deliver, as long as that host is running.',
+				text: !s.confirmed
+					? `within seconds: it was spawned through ${s.name}, which loads it again to deliver, as long as that host is running.`
+					: s.how === 'spawned'
+						? `within seconds: it was spawned through ${s.name}, which is running and loads it again to deliver.`
+						: `within seconds: ${s.name} unloaded it and is running, so it loads the session again to deliver.`,
 			};
 		case 'owner':
 			return {
@@ -149,32 +157,46 @@ export function deliveryOutlook(i: OutlookInput): Outlook {
 				when: 'on-resume',
 				text: `only when someone resumes it${s.until ? ` or ${s.until}` : ''}: ${s.why} (the human: ${resume}).`,
 			};
-		case 'unknown':
-			return {
-				when: 'unknown',
-				text: `depends on where it ran, which this process cannot see: if wherever's server unloaded it (an idle server session), wherever loads it again within seconds to deliver; if it was a terminal pi that exited, it waits until someone resumes it (${resume}).`,
-			};
 	}
 }
 
+/**
+ * A host's mark (D46) comes first: wherever loads again any session it
+ * unloaded, a terminal child the human opened there included. Then the owner
+ * of a headless child (D29). A mark whose host is down still says why nothing
+ * starts it now. Without either, nothing does: every host that reloads a
+ * session marks it (an older host cannot open a database with the mark's table, once it restarts).
+ */
 function starter(i: OutlookInput): Starter {
 	const o = i.ownership;
-	if (o?.via === 'host') return {kind: 'host'};
-	if (o?.via === 'headless') {
-		if (o.owner === i.self) return {kind: 'owner', mine: true};
-		if (i.ownerLive) return {kind: 'owner', mine: false};
+	const r = i.resumer;
+	const how = o?.via === 'host' ? 'spawned' : 'unloaded';
+	if (r?.live) return {kind: 'host', name: r.name, how, confirmed: true};
+	if (o?.via === 'headless' && (o.owner === i.self || i.ownerLive))
+		return {kind: 'owner', mine: o.owner === i.self};
+	if (r)
+		return {
+			kind: 'none',
+			why: `${r.name} unloaded it and is not running now`,
+			until: `${r.name} starts again${o?.via === 'headless' ? ', or its owner runs again' : ''}`,
+		};
+	if (o?.via === 'host')
+		return {kind: 'host', name: 'its host (wherever)', how, confirmed: false};
+	if (o?.via === 'headless')
 		return {
 			kind: 'none',
 			why: `its owner ${i.ownerLabel} is not running, and only the owner starts a headless child`,
 			until: 'its owner runs again',
 		};
-	}
 	if (o?.via === 'zellij')
 		return {
 			kind: 'none',
 			why: 'its pi in a zellij pane has exited, and nothing restarts it',
 		};
-	return {kind: 'unknown'};
+	return {
+		kind: 'none',
+		why: 'it is not live, and no owner or host marked it for loading again, as for a terminal pi that exited',
+	};
 }
 
 /**
@@ -191,8 +213,6 @@ export function outlookAdvice(when: OutlookWhen): string {
 			return 'It acts on this after the human: wait, or raise it with the human (human_ask) if it blocks you. A fork or a new session for the same work would do it twice.';
 		case 'on-resume':
 			return 'If the work cannot wait for a resume, session_withdraw this message, then hand the work on (session_spawn, with fork to keep its context) or ask the human to resume it (human_ask).';
-		case 'unknown':
-			return 'Once it should have started (within seconds, or after the human answers if it waits on them), check with session_read whether it came up (live) before handing the work on; if you do hand it on, session_withdraw this message first, so a later resume does not do the same work twice.';
 	}
 }
 

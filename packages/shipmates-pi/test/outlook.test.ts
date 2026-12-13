@@ -39,6 +39,7 @@ const input = (over: Partial<OutlookInput> = {}): OutlookInput => ({
 	self: ME,
 	ownerLabel: null,
 	ownerLive: false,
+	resumer: null,
 	...over,
 });
 
@@ -111,13 +112,60 @@ describe('when a message reaches a session (deliveryOutlook)', () => {
 		expect(o.text).toContain(`pi --session ${CHILD}`);
 	});
 
-	it('not live and not owned: says it cannot tell, and both cases', () => {
+	it('not live, not owned and no host mark: only a resume', () => {
 		for (const ownership of [null, owned('recorded')]) {
 			const o = deliveryOutlook(input({ownership}));
-			expect(o.when).toBe('unknown');
-			expect(o.text).toContain('wherever loads it again within seconds');
-			expect(o.text).toContain('waits until someone resumes it');
+			expect(o.when).toBe('on-resume');
+			expect(o.text).toContain('no owner or host marked it');
 		}
+	});
+
+	// D46: the case D45 could not tell apart, a session wherever unloaded.
+	it("a host's mark: within seconds while the host runs, on its restart when not", () => {
+		const up = {name: 'wherever', live: true};
+		const down = {name: 'wherever', live: false};
+		for (const ownership of [
+			null,
+			owned('zellij'),
+			owned('headless', '/s/orch.jsonl'),
+		]) {
+			const o = deliveryOutlook(input({ownership, resumer: up}));
+			expect(o.when).toBe('soon');
+			expect(o.text).toBe(
+				'within seconds: wherever unloaded it and is running, so it loads the session again to deliver.',
+			);
+			const d = deliveryOutlook(input({ownership, resumer: down}));
+			expect(d.when).toBe('on-resume');
+			expect(d.text).toMatch(
+				/^only when someone resumes it or wherever starts again(, or its owner runs again)?: wherever unloaded it and is not running now/,
+			);
+		}
+		const child = deliveryOutlook(
+			input({ownership: owned('host'), resumer: up}),
+		);
+		expect(child.text).toBe(
+			'within seconds: it was spawned through wherever, which is running and loads it again to deliver.',
+		);
+		expect(
+			deliveryOutlook(input({ownership: owned('host'), resumer: down})).when,
+		).toBe('on-resume');
+		// A live owner still wakes its headless child while the host is down.
+		expect(
+			deliveryOutlook(input({ownership: owned('headless'), resumer: down}))
+				.when,
+		).toBe('soon');
+		// Waiting for the human: the host loads it once the human answers.
+		const held = deliveryOutlook(
+			input({resumer: up, setting: {wake: true, waitsForHuman: true}}),
+		);
+		expect(held.when).toBe('held-for-human');
+		expect(held.text).toContain(
+			'wherever loads it again once the human answers',
+		);
+		// Its own settings and an archive still come first.
+		expect(
+			deliveryOutlook(input({resumer: up, archived: 'deleted'})).when,
+		).toBe('on-resume');
 	});
 
 	it('not live: waking off and an archive come first, owned or not', () => {
@@ -141,11 +189,7 @@ describe('when a message reaches a session (deliveryOutlook)', () => {
 			expect(deliveryOutlook(input({ownership, setting: waiting})).when).toBe(
 				'held-for-human',
 			);
-		// Unowned: a wherever session is loaded again on the answer, a terminal
-		// pi is not; this process cannot tell which, so it says both.
-		const unowned = deliveryOutlook(input({setting: waiting}));
-		expect(unowned.when).toBe('unknown');
-		expect(unowned.text).toContain('waits until someone resumes it');
+		expect(deliveryOutlook(input({setting: waiting})).when).toBe('on-resume');
 		// Nothing starts these, not even the human's answer: say so, never "wait".
 		const zellij = deliveryOutlook(
 			input({ownership: owned('zellij'), setting: waiting}),
@@ -215,9 +259,6 @@ describe('what the sender should do next (outlookAdvice)', () => {
 	it('hands the work on only on a resume, withdrawing the message first', () => {
 		expect(outlookAdvice('on-resume')).toMatch(
 			/session_withdraw this message, then hand the work on/,
-		);
-		expect(outlookAdvice('unknown')).toMatch(
-			/session_read .* before handing the work on/,
 		);
 	});
 });

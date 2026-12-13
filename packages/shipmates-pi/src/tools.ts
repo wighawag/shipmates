@@ -193,6 +193,7 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 			self: self(),
 			ownerLabel: o ? k().labelOf(o.owner) : null,
 			ownerLive: o ? k().isLive(o.owner) : false,
+			resumer: k().resumer(sessionFile),
 		});
 	};
 
