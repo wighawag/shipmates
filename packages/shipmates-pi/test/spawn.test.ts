@@ -362,9 +362,16 @@ describe('the terminal default: a headless pi -p child', () => {
 
 	it('a message to the child, not running, wakes it with pi --session <path> -p', async () => {
 		const t0 = Date.now();
-		await orch.prompt(
+		const told = await orch.prompt(
 			'DO session_tell {"target":"h/child","text":"DO session_tell {\\"target\\":\\"orchestrator:h\\",\\"text\\":\\"woken again\\"}"}',
 		);
+		// The sender reads that it starts, not that it waits for a resume (2026-12-13).
+		const said = toolResult(told, 'session_tell');
+		expect(said).toContain('(not live)');
+		expect(said).toContain(
+			'delivery: within seconds: it is your headless child',
+		);
+		expect(said).toContain('wait for it');
 		await delivered(k, 'woken again');
 		console.log(`[measure] headless wake round trip: ${Date.now() - t0} ms`);
 		expect(k.pendingFor(child)).toEqual([]);
