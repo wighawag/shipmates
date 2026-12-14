@@ -1,5 +1,13 @@
 # @shipmates/pi
 
+## 0.9.3
+
+### Patch Changes
+
+- 7ba9439: A spawn's first prompt may now be up to 64 KB (`MAX_SPAWN_PROMPT_BYTES`, was 8 KB) and `session_spawn`'s `appendSystemPrompt` up to 32 KB (was 8 KB). Messages sent with `session_tell` and `session_ask` stay capped at 8 KB (`MAX_TEXT_BYTES`).
+- Updated dependencies [7ba9439]
+  - shipmates@0.9.0
+
 ## 0.9.2
 
 ### Patch Changes
