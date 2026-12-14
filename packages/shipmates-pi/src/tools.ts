@@ -552,7 +552,7 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 			}),
 			prompt: Type.String({
 				description:
-					'Its first prompt (8 KB max: point at a plan in git rather than pasting it).',
+					'Its first prompt (64 KB max: for a long plan, point at it in git rather than pasting it).',
 			}),
 			role: Type.Optional(Type.String()),
 			fork: Type.Optional(
@@ -594,7 +594,7 @@ export function registerTools(pi: ExtensionAPI, ctl: SessionController): void {
 			appendSystemPrompt: Type.Optional(
 				Type.String({
 					description:
-						'Text added to its system prompt (8 KB max): standing rules for the lane that must survive compaction, unlike the first prompt. It replaces any APPEND_SYSTEM.md the child would otherwise load (pi reads that file only when no text is given).',
+						'Text added to its system prompt (32 KB max): standing rules for the lane that must survive compaction, unlike the first prompt. It replaces any APPEND_SYSTEM.md the child would otherwise load (pi reads that file only when no text is given).',
 				}),
 			),
 		}),

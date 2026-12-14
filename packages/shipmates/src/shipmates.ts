@@ -112,6 +112,13 @@ const DAY = 86_400_000;
 export const MAX_TEXT_BYTES = 8 * 1024;
 
 /**
+ * A spawn's first prompt is the child's whole brief, so it gets more room than
+ * a message. It reaches the child as a `spawn` message inserted directly at
+ * bind time (never through `send`), so the message bound does not apply to it.
+ */
+export const MAX_SPAWN_PROMPT_BYTES = 64 * 1024;
+
+/**
  * D24: an archive or delete cascade can be undone, as one batch, for 7 days. A
  * cascade from an orchestrator takes every lane with it, and an accidental one
  * is often noticed only after a weekend; until the window ends a host must not
@@ -1541,9 +1548,12 @@ export class Shipmates {
 	 * is fixed here and never changes.
 	 */
 	beginSpawn(input: SpawnInput): Ownership {
-		if (input.prompt && Buffer.byteLength(input.prompt) > MAX_TEXT_BYTES)
+		if (
+			input.prompt &&
+			Buffer.byteLength(input.prompt) > MAX_SPAWN_PROMPT_BYTES
+		)
 			throw new ShipmatesError(
-				`the first prompt is over 8 KB (${Buffer.byteLength(input.prompt)} bytes): put the plan in git and point at it`,
+				`the first prompt is over 64 KB (${Buffer.byteLength(input.prompt)} bytes): put the plan in git and point at it`,
 				'too-large',
 			);
 		if (input.role && !ROLE_RE.test(input.role))

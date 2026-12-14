@@ -16,7 +16,7 @@ The tools are shipmates' (`session_*`, `human_ask`); read the `shipmates` skill 
 The human's message after this skill is the **brief**. Take each item from it, use the default when it is absent, and ask the human (`human_ask`, blocking) only for a missing required item. Restate the whole brief in your first reply, so the human sees what you will run.
 
 - **Repo and plan** (required): the repo folder, the plan file, and the ref holding it (for example `origin/work`).
-- **Step prompt** (required): where the prompt every worker runs lives, a file or a section of the plan. Workers read it there themselves: a spawn prompt is capped at 8 KB, and the step prompt evolves in git between steps.
+- **Step prompt** (required): where the prompt every worker runs lives, a file or a section of the plan. Workers read it there themselves: the step prompt evolves in git between steps.
 - **Approval** (default `always`): when a step's pushes need the human.
   - `always`: every step's pushes go to the human.
   - `when-unsure`: the step goes ahead on the human's standing approval when it is **certain** (below); otherwise the human decides.

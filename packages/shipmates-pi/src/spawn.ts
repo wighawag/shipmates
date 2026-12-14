@@ -40,6 +40,9 @@ export const SPAWN_ENV = 'SHIPMATES_SPAWN';
  */
 const BIND_TIMEOUT_MS = 30_000;
 
+/** `appendSystemPrompt` bound: standing rules, not a plan (the first prompt holds that). */
+export const MAX_APPEND_SYSTEM_PROMPT_BYTES = 32 * 1024;
+
 /** A headless wake is leased this long: a child that never comes up is retried after it. */
 export const WAKE_LEASE_MS = 60_000;
 
@@ -255,10 +258,11 @@ export function checkRun(
 	}
 	const append = params.appendSystemPrompt?.trim();
 	if (append) {
-		// The same bound as the first prompt: it is an argument on a command line.
-		if (Buffer.byteLength(append) > 8192)
+		// It is one argument on a command line, which Linux caps at 128 KB
+		// (MAX_ARG_STRLEN); 32 KB leaves room and is plenty for standing rules.
+		if (Buffer.byteLength(append) > MAX_APPEND_SYSTEM_PROMPT_BYTES)
 			throw new ShipmatesError(
-				'appendSystemPrompt is over 8 KB; point at a file in git instead',
+				'appendSystemPrompt is over 32 KB; point at a file in git instead',
 				'bad-run',
 			);
 		run.appendSystemPrompt = append;

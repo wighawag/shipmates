@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {describe, expect, it} from 'vitest';
-import {ARCHIVE_UNDO_MS, ShipmatesError, openShipmates} from '../src/index.js';
+import {
+	ARCHIVE_UNDO_MS,
+	MAX_SPAWN_PROMPT_BYTES,
+	MAX_TEXT_BYTES,
+	ShipmatesError,
+	openShipmates,
+} from '../src/index.js';
 import {MIGRATIONS} from '../src/store.js';
 import {A, B, C, tempDir, world} from './helpers.js';
 
@@ -46,6 +52,31 @@ describe('ownership', () => {
 		// Binding again is a no-op, and never queues the prompt twice.
 		k.bindSpawn(sp.id, B);
 		expect(k.pendingFor(B)).toHaveLength(1);
+	});
+
+	it('a first prompt may be up to 64 KB, past the 8 KB message bound, and is delivered whole', () => {
+		const w = world();
+		const {k} = w.open(1);
+		const brief = 'x'.repeat(MAX_SPAWN_PROMPT_BYTES);
+		expect(brief.length).toBeGreaterThan(MAX_TEXT_BYTES);
+		const sp = k.beginSpawn({
+			owner: A,
+			folder: '/r',
+			prompt: brief,
+			via: 'host',
+		});
+		k.bindSpawn(sp.id, B);
+		expect(k.pendingFor(B)[0]).toMatchObject({kind: 'spawn', text: brief});
+		expect(() =>
+			k.beginSpawn({
+				owner: A,
+				folder: '/r',
+				prompt: brief + 'x',
+				via: 'host',
+			}),
+		).toThrow(/over 64 KB/);
+		// A plain message stays bounded at 8 KB.
+		expect(() => k.send({from: A, to: B, text: brief})).toThrow(/8 KB/);
 	});
 
 	it('ownership never changes: a bound spawn, or an owned session, cannot be re-owned', () => {

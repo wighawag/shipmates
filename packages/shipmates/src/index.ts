@@ -2,6 +2,7 @@ export {
 	Shipmates,
 	openShipmates,
 	MAX_TEXT_BYTES,
+	MAX_SPAWN_PROMPT_BYTES,
 	ARCHIVE_UNDO_MS,
 } from './shipmates.js';
 export type {

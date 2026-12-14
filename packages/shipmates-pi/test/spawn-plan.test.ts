@@ -9,6 +9,7 @@ import {
 	spawnSession,
 	planTerminalSpawn,
 	planWake,
+	MAX_APPEND_SYSTEM_PROMPT_BYTES,
 } from '../src/spawn.js';
 
 const base = {
@@ -193,8 +194,17 @@ describe('the terminal spawn plan (D19, D28)', () => {
 			checkRun({prompt: 'x', appendSystemPrompt: ' never push '}).run,
 		).toEqual({appendSystemPrompt: 'never push'});
 		expect(() =>
-			checkRun({prompt: 'x', appendSystemPrompt: 'a'.repeat(9000)}),
-		).toThrow(/8 KB/);
+			checkRun({
+				prompt: 'x',
+				appendSystemPrompt: 'a'.repeat(MAX_APPEND_SYSTEM_PROMPT_BYTES + 1),
+			}),
+		).toThrow(/32 KB/);
+		expect(
+			checkRun({
+				prompt: 'x',
+				appendSystemPrompt: 'a'.repeat(MAX_APPEND_SYSTEM_PROMPT_BYTES),
+			}).run,
+		).toEqual({appendSystemPrompt: 'a'.repeat(MAX_APPEND_SYSTEM_PROMPT_BYTES)});
 	});
 
 	it('refuses a model a --provider in SHIPMATES_SPAWN_COMMAND would override, before recording anything', async () => {
